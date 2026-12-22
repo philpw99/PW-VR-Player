@@ -1,0 +1,1512 @@
+extends Node3D
+class_name PlayerController
+
+## Orchestrates OpenXR composition layers (Flat/Curve, VR180 EquiRect/Fisheye, VR360 EquiRect;
+## Mono/SBS/TB), passthrough vs dark void environment switching, and PWExoPlayer.
+
+enum ProjectionMode { FLAT = 0, VR180 = 1, VR360 = 2 }
+enum FlatSubMode { FLAT = 0, CURVE = 1 }
+enum VR180SubMode { EQUIRECT = 0, FISHEYE = 1 }
+enum StereoMode { MONO = 0, SBS = 1, TB = 2 }
+enum MediaSource { NONE = 0, LOCAL = 1, SMB = 2, STREAM = 3 }
+
+signal video_info_updated(title: String, width: int, height: int)
+signal codec_info_updated(video_codec: String, audio_codec: String)
+signal video_closed
+signal state_updated(state: String, is_playing: bool)
+signal status_message(msg: String)
+signal media_list_received(items: Array)
+signal smb_list_received(result: Dictionary)
+signal smb_sub_list_received(result: Dictionary)
+signal subtitle_status_changed(enabled: bool, loaded_name: String)
+signal embedded_sub_tracks_updated(tracks: Array, active_idx: int)
+signal audio_tracks_updated(tracks: Array, active_idx: int)
+signal webview_url_changed(url: String)
+signal webview_video_link_clicked(url: String)
+signal webview_state_changed(is_open: bool)
+signal ui_panel_size_changed(new_size: Vector2)
+signal environment_changed(passthrough_enabled: bool)
+signal settings_changed(projection: int, sub_mode: int, stereo: int, swap_eyes: bool)
+signal language_changed(lang: String)
+
+@export var xr_origin: XROrigin3D
+@export var xr_camera: XRCamera3D
+@export var dark_dome: MeshInstance3D
+@export var ui_anchor: Node3D
+@export var video_stage: Node3D
+@export var vr_ui: Node
+
+# Composition layer pairs (left eye / right eye) per projection geometry
+@export var quad_left: OpenXRCompositionLayerQuad
+@export var quad_right: OpenXRCompositionLayerQuad
+@export var cyl_left: OpenXRCompositionLayerCylinder
+@export var cyl_right: OpenXRCompositionLayerCylinder
+@export var eq_left: OpenXRCompositionLayerEquirect
+@export var eq_right: OpenXRCompositionLayerEquirect
+@export var webview_quad: OpenXRCompositionLayerQuad
+
+var _xr_interface: OpenXRInterface
+var _exo_plugin: Object = null
+var _exo_java_class: JavaClass = null
+var _surfaces_bound: bool = false
+var _last_left_surface = null
+var _last_right_surface = null
+var _webview_open: bool = false
+var _webview_surface_bound: bool = false
+var _last_webview_surface = null
+var _webview_size: Vector2 = Vector2(1.92, 1.14)
+var _webview_last_url: String = ""
+var _webview_initial_url_applied: bool = false
+var _resize_owner: Node = null
+var _resize_edge: Vector2i = Vector2i.ZERO
+var _resize_start_size: Vector2 = Vector2(1.92, 1.14)
+var _resize_start_xf: Transform3D = Transform3D.IDENTITY
+var _resize_start_hit: Vector2 = Vector2.ZERO
+
+const DEFAULT_UI_SIZE := Vector2(1.92, 1.14)
+const DEFAULT_UI_VP_SIZE := Vector2i(1280, 760)
+const WEBVIEW_BAR_PX := 76.0
+const WEBVIEW_MIN_SIZE := Vector2(1.10, 0.72)
+const WEBVIEW_MAX_SIZE := Vector2(3.40, 2.15)
+
+var projection_mode: int = ProjectionMode.FLAT
+var flat_sub_mode: int = FlatSubMode.FLAT
+var flat_half_mode: bool = false
+var vr180_sub_mode: int = VR180SubMode.EQUIRECT
+var stereo_mode: int = StereoMode.MONO
+var swap_eyes: bool = false
+var passthrough_enabled: bool = true
+var _desired_passthrough: bool = true
+var screen_scale: float = 1.0
+var screen_distance: float = 3.2
+var current_title: String = "No video loaded"
+var video_width: int = 1920
+var video_height: int = 1080
+var video_codec: String = ""
+var audio_codec: String = ""
+var is_playing: bool = false
+var playback_state: String = "idle"
+var _has_video_loaded: bool = false
+var _poll_timer: float = 0.0
+
+const OVERALL_AA_MULTIPLIER := 1.5
+const PLAYER_SETTINGS_PATH := "user://player_settings.cfg"
+const SUBTITLE_RADIUS := 2.5
+const SUBTITLE_DEFAULT_DEG := -12.0
+const SUBTITLE_MIN_DEG := -80.0
+const SUBTITLE_MAX_DEG := 80.0
+const SUBTITLE_BASE_PIXEL_SIZE := 0.0022
+const SubtitleParserScript := preload("res://scripts/subtitle_parser.gd")
+const I18nScript := preload("res://scripts/i18n.gd")
+
+var language: String = "en"
+
+var _drag_owner: Node = null
+var _drag_is_webview: bool = false
+var _drag_start_dir: Vector3 = Vector3.FORWARD
+var _drag_start_yaw: float = 0.0
+var _drag_start_pitch: float = 0.0
+var _wv_drag_dist: float = 1.65
+var _wv_drag_horiz_dir: Vector3 = Vector3.FORWARD
+var _wv_drag_start_pitch: float = 0.0
+var ui_vertical_pitch: float = -0.18
+
+# Active video source tracking (for loading subtitles from the matching local or SMB folder)
+var active_source: int = MediaSource.NONE
+var _last_smb_server: String = ""
+var _last_smb_user: String = ""
+var _last_smb_pass: String = ""
+var _last_smb_share: String = ""
+var _last_smb_dir: String = ""
+var _last_local_uri: String = ""
+var _last_local_file_path: String = ""
+var _last_local_folder: String = ""
+
+# VR 3D Subtitle state (text Label3D + PGS/VobSub bitmap Sprite3D)
+var _subtitle_label: Label3D = null
+var _subtitle_sprite: Sprite3D = null
+var _subtitle_cues: Array[Dictionary] = []
+var _subtitle_enabled: bool = true
+var _subtitle_name: String = ""
+var subtitle_size: float = 1.0
+var subtitle_pos_deg: float = SUBTITLE_DEFAULT_DEG
+var _last_sub_text: String = ""
+var _sub_poll_timer: float = 0.0
+var embedded_sub_tracks: Array = []
+var _using_embedded_sub: bool = false
+var _active_embedded_idx: int = -1
+var _embedded_cue_text: String = ""
+var _embedded_cue_texture: ImageTexture = null
+var _embedded_cue_bmp_size: Vector2i = Vector2i.ZERO
+var audio_tracks: Array = []
+var _active_audio_idx: int = -1
+
+func _ready() -> void:
+	_load_view_settings()
+	if webview_quad:
+		webview_quad.android_surface_size = _compute_webview_surface_size(_webview_size)
+	_init_openxr()
+	_apply_overall_aa()
+	_init_subtitle_label()
+	_init_exo_plugin()
+	_apply_projection_visibility()
+	_apply_screen_transform()
+	_apply_environment(true)
+	call_deferred("recenter_view")
+
+func _init_subtitle_label() -> void:
+	_subtitle_label = Label3D.new()
+	_subtitle_label.name = "SubtitleLabel3D"
+	_subtitle_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_subtitle_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_subtitle_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_subtitle_label.width = 920.0
+	_subtitle_label.font_size = 48
+	_subtitle_label.font = I18nScript.build_multilingual_font()
+	_subtitle_label.pixel_size = SUBTITLE_BASE_PIXEL_SIZE * subtitle_size
+	_subtitle_label.modulate = Color(1.0, 1.0, 1.0, 1.0)
+	_subtitle_label.outline_size = 14
+	_subtitle_label.outline_modulate = Color(0.0, 0.0, 0.0, 0.95)
+	_subtitle_label.render_priority = 12
+	_subtitle_label.outline_render_priority = 11
+	_subtitle_label.no_depth_test = true
+	_subtitle_label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_subtitle_label.visible = false
+
+	_subtitle_sprite = Sprite3D.new()
+	_subtitle_sprite.name = "SubtitleBitmapSprite3D"
+	_subtitle_sprite.centered = true
+	_subtitle_sprite.shaded = false
+	_subtitle_sprite.double_sided = false
+	_subtitle_sprite.transparent = true
+	_subtitle_sprite.alpha_cut = SpriteBase3D.ALPHA_CUT_DISABLED
+	_subtitle_sprite.pixel_size = SUBTITLE_BASE_PIXEL_SIZE * subtitle_size
+	_subtitle_sprite.render_priority = 12
+	_subtitle_sprite.no_depth_test = true
+	_subtitle_sprite.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_subtitle_sprite.visible = false
+
+	_apply_subtitle_sprite_scale()
+	_apply_subtitle_transform()
+	if video_stage:
+		video_stage.add_child(_subtitle_label)
+		video_stage.add_child(_subtitle_sprite)
+	else:
+		add_child(_subtitle_label)
+		add_child(_subtitle_sprite)
+
+func _apply_subtitle_sprite_scale() -> void:
+	if _subtitle_sprite == null:
+		return
+	var base_ps := SUBTITLE_BASE_PIXEL_SIZE * subtitle_size
+	var x_aspect := 2.0 if stereo_mode == StereoMode.SBS else 1.0
+	if _embedded_cue_bmp_size.x > 0:
+		var max_width_m := 2.2 * subtitle_size
+		var eff_w := float(_embedded_cue_bmp_size.x) * x_aspect
+		base_ps = minf(base_ps, max_width_m / eff_w)
+	_subtitle_sprite.pixel_size = base_ps
+	_subtitle_sprite.scale = Vector3(x_aspect, 1.0, 1.0)
+
+func _apply_subtitle_transform() -> void:
+	var rad := deg_to_rad(clampf(subtitle_pos_deg, SUBTITLE_MIN_DEG, SUBTITLE_MAX_DEG))
+	# Place subtitle on a vertical spherical arc of radius SUBTITLE_RADIUS around the viewer
+	# so it remains at constant distance and always faces the viewer from -80° to +80°.
+	var pos := Vector3(0.0, SUBTITLE_RADIUS * sin(rad), -SUBTITLE_RADIUS * cos(rad))
+	var rot := Vector3(rad, 0.0, 0.0)
+	if _subtitle_label != null:
+		_subtitle_label.position = pos
+		_subtitle_label.rotation = rot
+	if _subtitle_sprite != null:
+		_subtitle_sprite.position = pos
+		_subtitle_sprite.rotation = rot
+
+func _load_view_settings() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(PLAYER_SETTINGS_PATH) != OK:
+		return
+	projection_mode = clampi(int(cfg.get_value("video", "projection_mode", projection_mode)), ProjectionMode.FLAT, ProjectionMode.VR360)
+	flat_sub_mode = clampi(int(cfg.get_value("video", "flat_sub_mode", flat_sub_mode)), FlatSubMode.FLAT, FlatSubMode.CURVE)
+	flat_half_mode = bool(cfg.get_value("video", "flat_half_mode", flat_half_mode))
+	vr180_sub_mode = clampi(int(cfg.get_value("video", "vr180_sub_mode", vr180_sub_mode)), VR180SubMode.EQUIRECT, VR180SubMode.FISHEYE)
+	stereo_mode = clampi(int(cfg.get_value("video", "stereo_mode", stereo_mode)), StereoMode.MONO, StereoMode.TB)
+	subtitle_size = clampf(float(cfg.get_value("subtitle", "size", subtitle_size)), 0.5, 2.0)
+	subtitle_pos_deg = clampf(float(cfg.get_value("subtitle", "pos_deg", subtitle_pos_deg)), SUBTITLE_MIN_DEG, SUBTITLE_MAX_DEG)
+	var wv_w := clampf(float(cfg.get_value("webview", "width", DEFAULT_UI_SIZE.x)), WEBVIEW_MIN_SIZE.x, WEBVIEW_MAX_SIZE.x)
+	var wv_h := clampf(float(cfg.get_value("webview", "height", DEFAULT_UI_SIZE.y)), WEBVIEW_MIN_SIZE.y, WEBVIEW_MAX_SIZE.y)
+	_webview_size = Vector2(wv_w, wv_h)
+	_webview_last_url = str(cfg.get_value("webview", "last_url", "")).strip_edges()
+	language = I18nScript.normalize_lang(str(cfg.get_value("ui", "language", "en")))
+	ui_vertical_pitch = clampf(float(cfg.get_value("ui", "vertical_pitch", ui_vertical_pitch)), deg_to_rad(-75.0), deg_to_rad(75.0))
+
+func _save_view_settings() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("video", "projection_mode", projection_mode)
+	cfg.set_value("video", "flat_sub_mode", flat_sub_mode)
+	cfg.set_value("video", "flat_half_mode", flat_half_mode)
+	cfg.set_value("video", "vr180_sub_mode", vr180_sub_mode)
+	cfg.set_value("video", "stereo_mode", stereo_mode)
+	cfg.set_value("subtitle", "size", subtitle_size)
+	cfg.set_value("subtitle", "pos_deg", subtitle_pos_deg)
+	cfg.set_value("webview", "width", _webview_size.x)
+	cfg.set_value("webview", "height", _webview_size.y)
+	cfg.set_value("webview", "last_url", _webview_last_url)
+	cfg.set_value("ui", "language", language)
+	cfg.set_value("ui", "vertical_pitch", ui_vertical_pitch)
+	cfg.save(PLAYER_SETTINGS_PATH)
+
+func set_language(lang: String) -> void:
+	var norm := I18nScript.normalize_lang(lang)
+	if norm == language:
+		language_changed.emit(language)
+		return
+	language = norm
+	_save_view_settings()
+	language_changed.emit(language)
+
+func _tr(key: String, args: Array = []) -> String:
+	return I18nScript.t(language, key, args)
+
+func _init_openxr() -> void:
+	_xr_interface = XRServer.find_interface("OpenXR") as OpenXRInterface
+	if _xr_interface and _xr_interface.is_initialized():
+		print("OpenXR initialized successfully")
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+		get_viewport().use_xr = true
+		get_viewport().transparent_bg = true
+		# Sync physics tick to headset refresh rate (90 Hz typical on Quest 3).
+		var refresh := _xr_interface.get_display_refresh_rate()
+		if refresh > 0.0:
+			Engine.physics_ticks_per_second = int(round(refresh))
+		else:
+			Engine.physics_ticks_per_second = 90
+		_xr_interface.session_begun.connect(_on_xr_session_begun)
+	else:
+		print("OpenXR not active (desktop preview mode)")
+		status_message.emit("Desktop preview (deploy APK to Meta Quest 3 for XR & ExoPlayer)")
+
+func _on_xr_session_begun() -> void:
+	_surfaces_bound = false
+	_webview_surface_bound = false
+	_bind_active_surfaces(true)
+	if _webview_open:
+		_bind_webview_surface(true)
+	_apply_environment(_desired_passthrough)
+	_apply_overall_aa()
+
+func _apply_overall_aa() -> void:
+	var vp := get_viewport()
+	if vp:
+		vp.msaa_3d = Viewport.MSAA_2X
+		vp.msaa_2d = Viewport.MSAA_2X
+		vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+		vp.anisotropic_filtering_level = Viewport.ANISOTROPY_4X
+		vp.texture_mipmap_bias = -0.35
+
+	if _xr_interface and _xr_interface.is_initialized():
+		_xr_interface.render_target_size_multiplier = OVERALL_AA_MULTIPLIER
+		if vp:
+			vp.scaling_3d_scale = 1.0
+	elif vp:
+		vp.scaling_3d_scale = OVERALL_AA_MULTIPLIER
+
+	if ui_anchor:
+		var ui_vp := ui_anchor.get_node_or_null("UISubViewport") as SubViewport
+		if ui_vp:
+			ui_vp.msaa_2d = Viewport.MSAA_2X
+			ui_vp.anisotropic_filtering_level = Viewport.ANISOTROPY_4X
+
+	for layer in [quad_left, quad_right, cyl_left, cyl_right, eq_left, eq_right, webview_quad]:
+		if layer:
+			layer.swapchain_state_min_filter = OpenXRCompositionLayer.FILTER_LINEAR
+			layer.swapchain_state_mag_filter = OpenXRCompositionLayer.FILTER_CUBIC
+			layer.swapchain_state_max_anisotropy = 4.0
+
+func _init_exo_plugin() -> void:
+	if Engine.has_singleton("PWExoPlayer"):
+		_exo_plugin = Engine.get_singleton("PWExoPlayer")
+		_exo_java_class = JavaClassWrapper.wrap("com.pwplayer.exo.PWExoPlayerPlugin")
+		_exo_plugin.connect("video_size_changed", _on_video_size_changed)
+		_exo_plugin.connect("codec_info_changed", _on_codec_info_changed)
+		_exo_plugin.connect("playback_state_changed", _on_playback_state_changed)
+		_exo_plugin.connect("is_playing_changed", _on_is_playing_changed)
+		_exo_plugin.connect("player_error", _on_player_error)
+		_exo_plugin.connect("media_list_ready", _on_media_list_ready)
+		_exo_plugin.connect("smb_list_ready", _on_smb_list_ready)
+		_exo_plugin.connect("smb_sub_list_ready", _on_smb_sub_list_ready)
+		_exo_plugin.connect("smb_sub_loaded", _on_smb_sub_loaded)
+		_exo_plugin.connect("local_sub_list_ready", _on_local_sub_list_ready)
+		_exo_plugin.connect("local_sub_loaded", _on_smb_sub_loaded)
+		_exo_plugin.connect("embedded_sub_tracks_changed", _on_embedded_sub_tracks_changed)
+		_exo_plugin.connect("embedded_cue_changed", _on_embedded_cue_changed)
+		_exo_plugin.connect("embedded_cue_bitmap_changed", _on_embedded_cue_bitmap_changed)
+		_exo_plugin.connect("audio_tracks_changed", _on_audio_tracks_changed)
+		_exo_plugin.connect("webview_url_changed", _on_webview_url_changed)
+		_exo_plugin.connect("webview_video_link_clicked", _on_webview_video_link_clicked)
+		_exo_plugin.connect("permission_result", _on_permission_result)
+		print("PWExoPlayer native Android plugin ready")
+		status_message.emit("Hardware ExoPlayer ready — pick a local video or enter a stream URL")
+		if _exo_plugin.hasStoragePermission():
+			_exo_plugin.scanLocalVideos()
+	else:
+		print("PWExoPlayer singleton not available (non-Android environment)")
+
+func _process(delta: float) -> void:
+	if _exo_plugin != null and not _surfaces_bound:
+		_bind_active_surfaces(false)
+	if _exo_plugin != null and _webview_open:
+		_bind_webview_surface(false)
+
+	if _exo_plugin != null:
+		_sub_poll_timer += delta
+		if _sub_poll_timer >= 0.08:
+			_sub_poll_timer = 0.0
+			_update_subtitle_display()
+
+		_poll_timer += delta
+		if _poll_timer >= 0.25:
+			_poll_timer = 0.0
+			var pos_ms: int = _exo_plugin.getPositionMs()
+			var dur_ms: int = _exo_plugin.getDurationMs()
+			var playing: bool = _exo_plugin.isPlaying()
+			if vr_ui and vr_ui.has_method("update_timeline"):
+				vr_ui.update_timeline(pos_ms, dur_ms, playing)
+
+func get_active_sub_mode() -> int:
+	match projection_mode:
+		ProjectionMode.FLAT:
+			return flat_sub_mode
+		ProjectionMode.VR180:
+			return vr180_sub_mode
+		_:
+			return 0 # VR360 is always EquiRect
+
+func is_fisheye_active() -> bool:
+	return projection_mode == ProjectionMode.VR180 and vr180_sub_mode == VR180SubMode.FISHEYE
+
+func _get_active_layer_pair() -> Array:
+	match projection_mode:
+		ProjectionMode.FLAT:
+			return [cyl_left, cyl_right] if flat_sub_mode == FlatSubMode.CURVE else [quad_left, quad_right]
+		ProjectionMode.VR180, ProjectionMode.VR360:
+			return [eq_left, eq_right]
+	return [quad_left, quad_right]
+
+func _apply_projection_visibility() -> void:
+	var all_layers: Array = [quad_left, quad_right, cyl_left, cyl_right, eq_left, eq_right]
+	for layer in all_layers:
+		if layer:
+			layer.visible = false
+
+	var pair := _get_active_layer_pair()
+	var left_layer: OpenXRCompositionLayer = pair[0]
+	var right_layer: OpenXRCompositionLayer = pair[1]
+
+	if left_layer:
+		left_layer.visible = _has_video_loaded
+		left_layer.eye_visibility = (
+			OpenXRCompositionLayer.EYE_VISIBILITY_BOTH
+			if stereo_mode == StereoMode.MONO
+			else OpenXRCompositionLayer.EYE_VISIBILITY_LEFT
+		)
+	if right_layer:
+		right_layer.visible = _has_video_loaded and (stereo_mode != StereoMode.MONO)
+		right_layer.eye_visibility = OpenXRCompositionLayer.EYE_VISIBILITY_RIGHT
+
+	# Full vertical hemisphere (-90..+90 deg). Godot's OpenXRCompositionLayerEquirect
+	# expects positive angles strictly <= Math::PI/2.0 in double precision; using float(PI*0.5)
+	# slightly exceeds double PI/2 and gets rejected silently, so use 1.57079.
+	const SPHERE_HALF_V := 1.57079
+	if projection_mode == ProjectionMode.VR180 and eq_left and eq_right:
+		eq_left.central_horizontal_angle = PI
+		eq_right.central_horizontal_angle = PI
+		eq_left.upper_vertical_angle = SPHERE_HALF_V
+		eq_left.lower_vertical_angle = SPHERE_HALF_V
+		eq_right.upper_vertical_angle = SPHERE_HALF_V
+		eq_right.lower_vertical_angle = SPHERE_HALF_V
+	elif projection_mode == ProjectionMode.VR360 and eq_left and eq_right:
+		eq_left.central_horizontal_angle = TAU
+		eq_right.central_horizontal_angle = TAU
+		eq_left.upper_vertical_angle = SPHERE_HALF_V
+		eq_left.lower_vertical_angle = SPHERE_HALF_V
+		eq_right.upper_vertical_angle = SPHERE_HALF_V
+		eq_right.lower_vertical_angle = SPHERE_HALF_V
+
+	if _exo_plugin:
+		_exo_plugin.setFisheyeMode(is_fisheye_active())
+	_sync_layer_surface_sizes()
+	_apply_screen_transform()
+	_surfaces_bound = false
+	_bind_active_surfaces(true)
+
+func _sync_layer_surface_sizes() -> void:
+	if video_width <= 0 or video_height <= 0:
+		return
+	var eye_w := video_width
+	var eye_h := video_height
+	if stereo_mode == StereoMode.SBS:
+		eye_w = maxi(1, int(eye_w / 2))
+	elif stereo_mode == StereoMode.TB:
+		eye_h = maxi(1, int(eye_h / 2))
+	# Clamp to Meta Quest 3 OpenXR maximum swapchain dimension (4096x4096 per eye).
+	var target_size := Vector2i(clampi(eye_w, 64, 4096), clampi(eye_h, 64, 4096))
+	var changed := false
+	for layer in _get_active_layer_pair():
+		if layer and layer.android_surface_size != target_size:
+			layer.android_surface_size = target_size
+			changed = true
+	if changed:
+		_surfaces_bound = false
+
+func _apply_screen_transform() -> void:
+	var eff_w := float(maxi(video_width, 1))
+	var eff_h := float(maxi(video_height, 1))
+	if stereo_mode == StereoMode.SBS:
+		eff_w *= 0.5
+	elif stereo_mode == StereoMode.TB:
+		eff_h *= 0.5
+	# Flat Only Full (1:1 pixel ratio) vs Half (2:1 pixel ratio, e.g. Half-SBS / Half-TB).
+	if projection_mode == ProjectionMode.FLAT and flat_half_mode:
+		if stereo_mode == StereoMode.TB:
+			eff_h *= 2.0
+		else:
+			eff_w *= 2.0
+	var aspect := clampf(eff_w / eff_h, 0.5, 4.0)
+
+	# Flat Quad screen sizing
+	var quad_w := 3.6 * screen_scale
+	var quad_h := quad_w / aspect
+	for q in [quad_left, quad_right]:
+		if q:
+			q.quad_size = Vector2(quad_w, quad_h)
+			q.position = Vector3(0.0, 0.25, -screen_distance)
+			q.rotation = Vector3.ZERO
+
+	# Curved Cylinder screen sizing
+	var cyl_radius := screen_distance * 1.05
+	var cyl_angle := clampf(deg_to_rad(85.0 * screen_scale), deg_to_rad(30.0), deg_to_rad(150.0))
+	for c in [cyl_left, cyl_right]:
+		if c:
+			c.radius = cyl_radius
+			c.central_angle = cyl_angle
+			c.aspect_ratio = aspect
+			c.fallback_segments = 32
+			c.position = Vector3(0.0, 0.25, 0.0)
+			c.rotation = Vector3.ZERO
+
+	# Spherical surface centered at viewer (local -Z faces forward)
+	for eq in [eq_left, eq_right]:
+		if eq:
+			eq.radius = 12.0
+			eq.fallback_segments = 48
+			eq.position = Vector3.ZERO
+			eq.rotation = Vector3.ZERO
+
+func _bind_active_surfaces(force: bool) -> void:
+	if _exo_plugin == null or _exo_java_class == null:
+		return
+	var pair := _get_active_layer_pair()
+	var left_layer: OpenXRCompositionLayer = pair[0]
+	var right_layer: OpenXRCompositionLayer = pair[1]
+	if left_layer == null:
+		return
+
+	var left_surf = left_layer.get_android_surface()
+	if left_surf == null:
+		return
+	var right_surf = right_layer.get_android_surface() if (right_layer and stereo_mode != StereoMode.MONO) else null
+
+	if not force and left_surf == _last_left_surface and right_surf == _last_right_surface and _surfaces_bound:
+		return
+
+	_last_left_surface = left_surf
+	_last_right_surface = right_surf
+	_exo_java_class.call("setSurfacesStatic", left_surf, right_surf)
+	# Keep retrying in _process if stereo mode is active and right_surf isn't ready yet.
+	_surfaces_bound = (stereo_mode == StereoMode.MONO) or (right_surf != null)
+
+func load_video(path_or_url: String, display_name: String = "") -> void:
+	_clear_active_smb_info()
+	_clear_active_local_info()
+	_clear_subtitle()
+	_clear_audio_tracks()
+	active_source = MediaSource.STREAM
+	_has_video_loaded = true
+	current_title = display_name if not display_name.is_empty() else path_or_url.get_file()
+	_auto_detect_format(current_title)
+	_apply_projection_visibility()
+	video_info_updated.emit(current_title, video_width, video_height)
+	status_message.emit("Loading: " + current_title)
+	if _exo_plugin:
+		_exo_plugin.setStereoMode(stereo_mode)
+		_exo_plugin.setFisheyeMode(is_fisheye_active())
+		_exo_plugin.setSwapEyes(swap_eyes)
+		_bind_active_surfaces(true)
+		_exo_plugin.loadUri(path_or_url)
+	else:
+		status_message.emit("Desktop preview cannot run ExoPlayer. Deploy to Quest 3 to play: " + current_title)
+
+func load_local_video(uri_or_path: String, display_name: String = "", file_path: String = "", rel_folder: String = "") -> void:
+	_clear_active_smb_info()
+	_clear_subtitle()
+	_clear_audio_tracks()
+	active_source = MediaSource.LOCAL
+	_last_local_uri = uri_or_path
+	_last_local_file_path = file_path
+	_last_local_folder = rel_folder
+	_has_video_loaded = true
+	current_title = display_name if not display_name.is_empty() else uri_or_path.get_file()
+	_auto_detect_format(current_title)
+	_apply_projection_visibility()
+	video_info_updated.emit(current_title, video_width, video_height)
+	status_message.emit("Loading local video: " + current_title)
+	if _exo_plugin:
+		_exo_plugin.setStereoMode(stereo_mode)
+		_exo_plugin.setFisheyeMode(is_fisheye_active())
+		_exo_plugin.setSwapEyes(swap_eyes)
+		_bind_active_surfaces(true)
+		_exo_plugin.loadLocalVideo(uri_or_path, file_path, rel_folder, current_title)
+	else:
+		status_message.emit("Desktop preview cannot run ExoPlayer. Deploy to Quest 3 to play: " + current_title)
+
+func _auto_detect_format(title: String) -> void:
+	var lower := title.to_lower()
+	var new_proj := projection_mode
+	var new_flat_sub := flat_sub_mode
+	var new_vr180_sub := vr180_sub_mode
+	var new_stereo := stereo_mode
+
+	if "fisheye" in lower or "fish" in lower:
+		new_proj = ProjectionMode.VR180
+		new_vr180_sub = VR180SubMode.FISHEYE
+	elif "180" in lower or "vr180" in lower:
+		new_proj = ProjectionMode.VR180
+		new_vr180_sub = VR180SubMode.EQUIRECT
+	elif "360" in lower or "vr360" in lower or "equirect" in lower:
+		new_proj = ProjectionMode.VR360
+	elif "curve" in lower or "curved" in lower:
+		new_proj = ProjectionMode.FLAT
+		new_flat_sub = FlatSubMode.CURVE
+
+	if "sbs" in lower or "lr" in lower or "side-by-side" in lower or "side_by_side" in lower:
+		new_stereo = StereoMode.SBS
+	elif "tb" in lower or "ou" in lower or "top-bottom" in lower or "over_under" in lower or "over-under" in lower:
+		new_stereo = StereoMode.TB
+	elif "mono" in lower or "2d" in lower:
+		new_stereo = StereoMode.MONO
+
+	if new_proj != projection_mode or new_flat_sub != flat_sub_mode or new_vr180_sub != vr180_sub_mode or new_stereo != stereo_mode:
+		projection_mode = new_proj
+		flat_sub_mode = new_flat_sub
+		vr180_sub_mode = new_vr180_sub
+		stereo_mode = new_stereo
+		_apply_projection_visibility()
+		_apply_subtitle_sprite_scale()
+		settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
+
+func set_projection_mode(mode: int) -> void:
+	projection_mode = clampi(mode, ProjectionMode.FLAT, ProjectionMode.VR360)
+	_save_view_settings()
+	_apply_projection_visibility()
+	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
+
+func set_sub_mode(sub: int) -> void:
+	match projection_mode:
+		ProjectionMode.FLAT:
+			flat_sub_mode = clampi(sub, FlatSubMode.FLAT, FlatSubMode.CURVE)
+		ProjectionMode.VR180:
+			vr180_sub_mode = clampi(sub, VR180SubMode.EQUIRECT, VR180SubMode.FISHEYE)
+		ProjectionMode.VR360:
+			pass # VR360 only supports EquiRect
+	_save_view_settings()
+	_apply_projection_visibility()
+	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
+
+func set_flat_half_mode(half_enabled: bool) -> void:
+	flat_half_mode = half_enabled
+	_save_view_settings()
+	_apply_screen_transform()
+	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
+
+func set_stereo_mode(mode: int) -> void:
+	stereo_mode = clampi(mode, StereoMode.MONO, StereoMode.TB)
+	_save_view_settings()
+	if _exo_plugin:
+		_exo_plugin.setStereoMode(stereo_mode)
+	_apply_projection_visibility()
+	_apply_subtitle_sprite_scale()
+	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
+
+func set_swap_eyes(swap: bool) -> void:
+	swap_eyes = swap
+	if _exo_plugin:
+		_exo_plugin.setSwapEyes(swap_eyes)
+	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
+
+func close_video() -> void:
+	_clear_active_smb_info()
+	_clear_active_local_info()
+	_clear_subtitle()
+	_clear_audio_tracks()
+	active_source = MediaSource.NONE
+	_has_video_loaded = false
+	current_title = "No video loaded"
+	video_width = 0
+	video_height = 0
+	video_codec = ""
+	audio_codec = ""
+	is_playing = false
+	playback_state = "idle"
+	if _exo_plugin:
+		_exo_plugin.closeVideo()
+	# Hide all composition layers so nothing blocks the passthrough cameras.
+	for layer in [quad_left, quad_right, cyl_left, cyl_right, eq_left, eq_right]:
+		if layer:
+			layer.visible = false
+	_surfaces_bound = false
+	_desired_passthrough = true
+	_apply_environment(true)
+	video_closed.emit()
+	status_message.emit(_tr("status_video_closed"))
+
+func set_screen_scale(val: float) -> void:
+	screen_scale = clampf(val, 0.5, 2.2)
+	_apply_screen_transform()
+
+func set_screen_distance(val: float) -> void:
+	screen_distance = clampf(val, 1.5, 8.0)
+	_apply_screen_transform()
+
+func toggle_play_pause() -> void:
+	if _exo_plugin:
+		_exo_plugin.togglePlayPause()
+
+func seek_relative(delta_ms: int) -> void:
+	if _exo_plugin:
+		var target := maxi(0, _exo_plugin.getPositionMs() + delta_ms)
+		_exo_plugin.seekTo(target)
+
+func seek_to_ms(pos_ms: int) -> void:
+	if _exo_plugin:
+		_exo_plugin.seekTo(maxi(0, pos_ms))
+
+func set_volume(vol: float) -> void:
+	if _exo_plugin:
+		_exo_plugin.setVolume(vol)
+
+func set_speed(spd: float) -> void:
+	if _exo_plugin:
+		_exo_plugin.setPlaybackSpeed(spd)
+
+func set_looping(loop: bool) -> void:
+	if _exo_plugin:
+		_exo_plugin.setLooping(loop)
+
+func scan_local_videos() -> void:
+	if _exo_plugin == null:
+		status_message.emit("Local Quest storage scan is available on Android/Quest 3.")
+		return
+	if not _exo_plugin.hasStoragePermission():
+		status_message.emit(_tr("status_req_perm"))
+		_exo_plugin.requestStoragePermission()
+	else:
+		status_message.emit(_tr("status_scanning_videos"))
+		_exo_plugin.scanLocalVideos()
+
+func toggle_passthrough() -> void:
+	_desired_passthrough = not passthrough_enabled
+	_apply_environment(_desired_passthrough)
+
+func get_battery_percent() -> int:
+	if _exo_plugin:
+		return int(_exo_plugin.getBatteryPercent())
+	return -1
+
+func is_battery_charging() -> bool:
+	if _exo_plugin:
+		return bool(_exo_plugin.isBatteryCharging())
+	return false
+
+func _apply_environment(enable_passthrough: bool) -> void:
+	passthrough_enabled = enable_passthrough
+	var env := get_viewport().world_3d.environment if get_viewport().world_3d else null
+
+	if _xr_interface and _xr_interface.is_initialized():
+		var supported := _xr_interface.get_supported_environment_blend_modes()
+		if enable_passthrough and XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND in supported:
+			_xr_interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ALPHA_BLEND
+			if env:
+				env.background_mode = Environment.BG_COLOR
+				env.background_color = Color(0.0, 0.0, 0.0, 0.0)
+			if dark_dome:
+				dark_dome.visible = false
+			status_message.emit(_tr("status_passthrough_on"))
+		else:
+			if XRInterface.XR_ENV_BLEND_MODE_OPAQUE in supported:
+				_xr_interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_OPAQUE
+			if env:
+				env.background_mode = Environment.BG_COLOR
+				env.background_color = Color(0.0, 0.0, 0.0, 0.0)
+			if dark_dome:
+				dark_dome.visible = true
+			passthrough_enabled = false
+			if enable_passthrough:
+				status_message.emit(_tr("status_passthrough_unsupported"))
+	else:
+		if dark_dome:
+			dark_dome.visible = not enable_passthrough
+
+	environment_changed.emit(passthrough_enabled)
+
+func toggle_ui() -> void:
+	if ui_anchor:
+		var will_show := not ui_anchor.visible
+		ui_anchor.visible = will_show
+		if will_show:
+			_place_ui_in_front_of_head()
+		if _webview_open and _exo_plugin:
+			_exo_plugin.webViewSetVisible(will_show)
+
+func _apply_ui_position_at_pitch(yaw: float) -> void:
+	if xr_camera == null or ui_anchor == null:
+		return
+	var head_pos := xr_camera.global_position
+	var flat_fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
+	var dist := clampf(_wv_drag_dist, 0.75, 4.0)
+	var arc_dir := flat_fwd * cos(ui_vertical_pitch) + Vector3.UP * sin(ui_vertical_pitch)
+	ui_anchor.global_position = head_pos + arc_dir * dist
+	ui_anchor.look_at(head_pos, Vector3.UP, true)
+
+func _place_ui_in_front_of_head() -> void:
+	if xr_camera == null or ui_anchor == null:
+		return
+	var cam_fwd := -xr_camera.global_transform.basis.z
+	cam_fwd.y = 0.0
+	if cam_fwd.length_squared() < 0.001:
+		cam_fwd = Vector3.FORWARD
+	var yaw := atan2(-cam_fwd.x, -cam_fwd.z)
+	_apply_ui_position_at_pitch(yaw)
+
+func handle_surface_drag(pointer: Node, dragging: bool, _origin: Vector3, forward: Vector3) -> void:
+	if xr_camera == null:
+		return
+	if not dragging:
+		if _drag_owner == pointer:
+			var was_ui_drag := _drag_is_webview
+			_drag_owner = null
+			_drag_is_webview = false
+			if was_ui_drag:
+				_save_view_settings()
+		return
+	var dir := forward.normalized()
+	if dir.length_squared() < 0.001:
+		return
+
+	var dragging_ui := ui_anchor != null and ui_anchor.visible and (_webview_open or not is_playing)
+	if _drag_owner == null:
+		_drag_owner = pointer
+		_drag_is_webview = dragging_ui
+		_drag_start_dir = dir
+		if _drag_is_webview:
+			var head_pos := xr_camera.global_position
+			var rel := ui_anchor.global_position - head_pos
+			_wv_drag_dist = clampf(rel.length(), 0.75, 4.0)
+			var horiz := Vector3(rel.x, 0.0, rel.z)
+			if horiz.length_squared() < 0.001:
+				horiz = -xr_camera.global_transform.basis.z
+				horiz.y = 0.0
+			if horiz.length_squared() < 0.001:
+				horiz = Vector3.FORWARD
+			_wv_drag_horiz_dir = horiz.normalized()
+			_wv_drag_start_pitch = asin(clampf(rel.normalized().y, -0.98, 0.98)) if rel.length_squared() > 0.0001 else 0.0
+		else:
+			if video_stage == null:
+				_drag_owner = null
+				return
+			_drag_start_yaw = video_stage.global_rotation.y
+			_drag_start_pitch = video_stage.global_rotation.x
+		return
+
+	if _drag_owner != pointer:
+		return
+
+	var start_pitch := asin(clampf(_drag_start_dir.y, -0.99, 0.99))
+	var cur_pitch := asin(clampf(dir.y, -0.99, 0.99))
+	var d_pitch := cur_pitch - start_pitch
+
+	if _drag_is_webview:
+		if ui_anchor == null:
+			return
+		var head_pos := xr_camera.global_position
+		var new_pitch := clampf(_wv_drag_start_pitch + d_pitch, deg_to_rad(-75.0), deg_to_rad(75.0))
+		ui_vertical_pitch = new_pitch
+		var arc_dir := _wv_drag_horiz_dir * cos(new_pitch) + Vector3.UP * sin(new_pitch)
+		ui_anchor.global_position = head_pos + arc_dir * _wv_drag_dist
+		ui_anchor.look_at(head_pos, Vector3.UP, true)
+		return
+
+	if video_stage == null:
+		return
+	var start_yaw := atan2(-_drag_start_dir.x, -_drag_start_dir.z)
+	var cur_yaw := atan2(-dir.x, -dir.z)
+	var d_yaw := wrapf(cur_yaw - start_yaw, -PI, PI)
+	var new_yaw := _drag_start_yaw + d_yaw
+	var new_pitch := clampf(_drag_start_pitch + d_pitch, deg_to_rad(-80.0), deg_to_rad(80.0))
+	video_stage.global_position = xr_camera.global_position
+	video_stage.global_rotation = Vector3(new_pitch, new_yaw, 0.0)
+
+func quit_app() -> void:
+	set_webview_open(false)
+	if _exo_plugin:
+		_exo_plugin.releasePlayer()
+	get_tree().quit()
+
+func _bind_webview_surface(force: bool) -> void:
+	if _exo_plugin == null or _exo_java_class == null or webview_quad == null:
+		return
+	var surf = webview_quad.get_android_surface()
+	if surf == null:
+		return
+	if not force and surf == _last_webview_surface and _webview_surface_bound:
+		return
+	_last_webview_surface = surf
+	var sz := webview_quad.android_surface_size
+	_exo_java_class.call("setWebViewSurfaceStatic", surf, sz.x, sz.y)
+	_webview_surface_bound = true
+
+func is_webview_open() -> bool:
+	return _webview_open
+
+func get_webview_last_url() -> String:
+	return _webview_last_url
+
+func _compute_webview_surface_size(size_m: Vector2) -> Vector2i:
+	var clamped := Vector2(
+		clampf(size_m.x, WEBVIEW_MIN_SIZE.x, WEBVIEW_MAX_SIZE.x),
+		clampf(size_m.y, WEBVIEW_MIN_SIZE.y, WEBVIEW_MAX_SIZE.y)
+	)
+	var vp_w := clampi((int(round(clamped.x / 0.0015)) / 2) * 2, 736, 2048)
+	var vp_h := clampi((int(round(clamped.y / 0.0015)) / 2) * 2, 480, 1440)
+	var web_vp_h := maxi(128, ((vp_h - int(WEBVIEW_BAR_PX)) / 2) * 2)
+	return Vector2i(vp_w, web_vp_h)
+
+func get_webview_surface_size() -> Vector2i:
+	if webview_quad:
+		return webview_quad.android_surface_size
+	return Vector2i(1280, 684)
+
+func apply_ui_panel_size(size_m: Vector2, sync_android_surface: bool) -> void:
+	var clamped := Vector2(
+		clampf(size_m.x, WEBVIEW_MIN_SIZE.x, WEBVIEW_MAX_SIZE.x),
+		clampf(size_m.y, WEBVIEW_MIN_SIZE.y, WEBVIEW_MAX_SIZE.y)
+	)
+	var vp_w := clampi((int(round(clamped.x / 0.0015)) / 2) * 2, 736, 2048)
+	var vp_h := clampi((int(round(clamped.y / 0.0015)) / 2) * 2, 480, 1440)
+	if not _webview_open:
+		clamped = DEFAULT_UI_SIZE
+		vp_w = DEFAULT_UI_VP_SIZE.x
+		vp_h = DEFAULT_UI_VP_SIZE.y
+
+	if ui_anchor:
+		var panel_mesh := ui_anchor.get_node_or_null("UIPanelMesh") as MeshInstance3D
+		if panel_mesh and panel_mesh.mesh is QuadMesh:
+			(panel_mesh.mesh as QuadMesh).size = clamped
+		var ui_vp := ui_anchor.get_node_or_null("UISubViewport") as SubViewport
+		if ui_vp and ui_vp.size != Vector2i(vp_w, vp_h):
+			ui_vp.size = Vector2i(vp_w, vp_h)
+
+	if webview_quad:
+		var bar_m := WEBVIEW_BAR_PX * (clamped.y / float(vp_h))
+		var web_h_m := maxf(0.20, clamped.y - bar_m)
+		webview_quad.quad_size = Vector2(clamped.x, web_h_m)
+		webview_quad.position = Vector3(0.0, -bar_m * 0.5, -0.004)
+		if sync_android_surface and _webview_open:
+			var web_vp_h := maxi(128, ((vp_h - int(WEBVIEW_BAR_PX)) / 2) * 2)
+			var target_surf := Vector2i(vp_w, web_vp_h)
+			if webview_quad.android_surface_size != target_surf:
+				webview_quad.android_surface_size = target_surf
+				_webview_surface_bound = false
+			_bind_webview_surface(true)
+
+	ui_panel_size_changed.emit(clamped)
+
+func handle_webview_resize(pointer: Node, resizing: bool, edge: Vector2i, ray_origin: Vector3, ray_forward: Vector3) -> void:
+	if not _webview_open or ui_anchor == null:
+		if _resize_owner == pointer:
+			_resize_owner = null
+		return
+	if not resizing:
+		if _resize_owner == pointer:
+			_resize_owner = null
+			apply_ui_panel_size(_webview_size, true)
+			_save_view_settings()
+		return
+
+	if _resize_owner == null:
+		_resize_owner = pointer
+		_resize_edge = edge
+		_resize_start_size = _webview_size
+		_resize_start_xf = ui_anchor.global_transform
+		var hit0 := _project_ray_to_plane(ray_origin, ray_forward, _resize_start_xf)
+		if not hit0.hit:
+			_resize_owner = null
+			return
+		_resize_start_hit = hit0.local
+		return
+
+	if _resize_owner != pointer:
+		return
+
+	var cur := _project_ray_to_plane(ray_origin, ray_forward, _resize_start_xf)
+	if not cur.hit:
+		return
+	var delta_local: Vector2 = cur.local - _resize_start_hit
+	var new_w := _resize_start_size.x
+	var new_h := _resize_start_size.y
+	if _resize_edge.x != 0:
+		new_w = clampf(_resize_start_size.x + float(_resize_edge.x) * delta_local.x, WEBVIEW_MIN_SIZE.x, WEBVIEW_MAX_SIZE.x)
+	if _resize_edge.y != 0:
+		new_h = clampf(_resize_start_size.y + float(_resize_edge.y) * delta_local.y, WEBVIEW_MIN_SIZE.y, WEBVIEW_MAX_SIZE.y)
+
+	var dw := new_w - _resize_start_size.x
+	var dh := new_h - _resize_start_size.y
+	var shift := _resize_start_xf.basis.x * (float(_resize_edge.x) * dw * 0.5) + _resize_start_xf.basis.y * (float(_resize_edge.y) * dh * 0.5)
+	ui_anchor.global_position = _resize_start_xf.origin + shift
+	_webview_size = Vector2(new_w, new_h)
+	apply_ui_panel_size(_webview_size, false)
+
+func _project_ray_to_plane(origin: Vector3, direction: Vector3, plane_xf: Transform3D) -> Dictionary:
+	var normal := plane_xf.basis.z.normalized()
+	var denom := direction.dot(normal)
+	if absf(denom) < 0.0001:
+		return { "hit": false }
+	var t := (plane_xf.origin - origin).dot(normal) / denom
+	if t < 0.05 or t > 12.0:
+		return { "hit": false }
+	var hit_world := origin + direction * t
+	var hit_local := plane_xf.affine_inverse() * hit_world
+	return { "hit": true, "local": Vector2(hit_local.x, hit_local.y) }
+
+func set_webview_open(open: bool) -> void:
+	if open and _has_video_loaded:
+		close_video()
+	_webview_open = open
+	if not open and _resize_owner != null:
+		_save_view_settings()
+	_resize_owner = null
+	_drag_owner = null
+	_drag_is_webview = false
+	if webview_quad:
+		webview_quad.visible = open
+	if open:
+		if not _webview_initial_url_applied:
+			_webview_initial_url_applied = true
+			if not _webview_last_url.is_empty():
+				if _exo_plugin:
+					_exo_plugin.webViewLoadUrl(_webview_last_url)
+				webview_url_changed.emit(_webview_last_url)
+		_webview_surface_bound = false
+		apply_ui_panel_size(_webview_size, true)
+	else:
+		apply_ui_panel_size(DEFAULT_UI_SIZE, false)
+	if _exo_plugin:
+		_exo_plugin.webViewSetVisible(open)
+	webview_state_changed.emit(open)
+
+func webview_load_url(url: String) -> void:
+	var trimmed := url.strip_edges()
+	if not trimmed.is_empty() and trimmed != "about:blank":
+		_webview_last_url = trimmed
+		_save_view_settings()
+	_webview_initial_url_applied = true
+	if _exo_plugin:
+		_exo_plugin.webViewLoadUrl(trimmed)
+	else:
+		webview_url_changed.emit(trimmed)
+
+func webview_go_back() -> void:
+	if _exo_plugin:
+		_exo_plugin.webViewGoBack()
+
+func webview_go_forward() -> void:
+	if _exo_plugin:
+		_exo_plugin.webViewGoForward()
+
+func webview_reload() -> void:
+	if _exo_plugin:
+		_exo_plugin.webViewReload()
+
+func webview_touch(action: int, x: float, y: float) -> void:
+	if _exo_plugin:
+		_exo_plugin.webViewTouch(action, x, y)
+
+func webview_scroll(delta_y: float, x: float = 640.0, y: float = 342.0) -> void:
+	if _exo_plugin:
+		_exo_plugin.webViewScroll(delta_y, x, y)
+
+func webview_inject_text(text: String) -> void:
+	if _exo_plugin and not text.is_empty():
+		_exo_plugin.webViewInjectText(text)
+
+func webview_backspace() -> void:
+	if _exo_plugin:
+		_exo_plugin.webViewBackspace()
+
+func webview_enter() -> void:
+	if _exo_plugin:
+		_exo_plugin.webViewEnter()
+
+func handle_stick_horizontal(delta_ms: int) -> void:
+	if _webview_open and (ui_anchor == null or ui_anchor.visible):
+		webview_arrow_key(-1 if delta_ms < 0 else 1)
+	else:
+		seek_relative(delta_ms)
+
+func webview_arrow_key(direction: int) -> void:
+	if _exo_plugin:
+		_exo_plugin.webViewArrowKey(-1 if direction < 0 else 1)
+
+func webview_clear_input() -> void:
+	if _exo_plugin:
+		_exo_plugin.webViewClearInput()
+
+func _on_webview_url_changed(url: String) -> void:
+	var trimmed := url.strip_edges()
+	if not trimmed.is_empty() and trimmed != "about:blank" and trimmed != _webview_last_url:
+		_webview_last_url = trimmed
+		_save_view_settings()
+	webview_url_changed.emit(url)
+
+func _on_webview_video_link_clicked(url: String) -> void:
+	var trimmed := url.strip_edges()
+	if trimmed.is_empty():
+		return
+	var clean_path := trimmed.split("?")[0].split("#")[0].trim_suffix("/")
+	var title := clean_path.get_file().uri_decode()
+	if title.to_lower() == "stream":
+		var parent_seg := clean_path.get_base_dir().get_file().uri_decode()
+		if not parent_seg.is_empty():
+			title = "%s/stream" % parent_seg
+	if title.is_empty():
+		title = trimmed
+	load_video(trimmed, title)
+	webview_video_link_clicked.emit(trimmed)
+
+func recenter_video() -> void:
+	if xr_camera == null or video_stage == null:
+		return
+	var look_dir := -xr_camera.global_transform.basis.z.normalized()
+	if look_dir.length_squared() < 0.001:
+		look_dir = Vector3.FORWARD
+	var yaw := atan2(-look_dir.x, -look_dir.z)
+	var pitch := clampf(asin(clampf(look_dir.y, -0.99, 0.99)), deg_to_rad(-80.0), deg_to_rad(80.0))
+	video_stage.global_position = xr_camera.global_position
+	video_stage.global_rotation = Vector3(pitch, yaw, 0.0)
+	status_message.emit(_tr("status_video_recentered"))
+
+func recenter_view() -> void:
+	if xr_camera == null:
+		return
+	var cam_fwd := -xr_camera.global_transform.basis.z
+	cam_fwd.y = 0.0
+	if cam_fwd.length_squared() < 0.001:
+		cam_fwd = Vector3.FORWARD
+	var yaw := atan2(-cam_fwd.x, -cam_fwd.z)
+	var head_pos := xr_camera.global_position
+
+	if video_stage:
+		video_stage.global_position = Vector3(head_pos.x, head_pos.y, head_pos.z)
+		video_stage.global_rotation = Vector3(0.0, yaw, 0.0)
+
+	if ui_anchor:
+		_apply_ui_position_at_pitch(yaw)
+
+func _on_video_size_changed(w: int, h: int) -> void:
+	video_width = w
+	video_height = h
+	if w > 0 and h > 0:
+		_sync_layer_surface_sizes()
+		_apply_screen_transform()
+		_bind_active_surfaces(true)
+	video_info_updated.emit(current_title, w, h)
+
+func _on_codec_info_changed(v_codec: String, a_codec: String) -> void:
+	video_codec = v_codec
+	audio_codec = a_codec
+	codec_info_updated.emit(v_codec, a_codec)
+
+func _on_playback_state_changed(state: String) -> void:
+	playback_state = state
+	state_updated.emit(state, is_playing)
+	if state == "buffering":
+		status_message.emit(_tr("status_buffering"))
+	elif state == "ready":
+		status_message.emit(_tr("status_ready", [current_title]))
+	elif state == "ended":
+		status_message.emit(_tr("status_ended"))
+
+func _on_is_playing_changed(playing: bool) -> void:
+	is_playing = playing
+	state_updated.emit(playback_state, playing)
+
+func _on_player_error(msg: String) -> void:
+	status_message.emit(_tr("status_error", [msg]))
+
+func _on_permission_result(granted: bool) -> void:
+	if granted:
+		status_message.emit(_tr("status_perm_granted"))
+	else:
+		status_message.emit(_tr("status_perm_denied"))
+
+func smb_list(server_input: String, username: String, password: String, share: String = "", rel_path: String = "") -> void:
+	if _exo_plugin == null:
+		status_message.emit("SMB browsing is available on Meta Quest 3 (Android).")
+		smb_list_received.emit({ "ok": false, "error": "Desktop preview cannot connect via SMB." })
+		return
+	status_message.emit("Connecting to SMB: %s…" % server_input)
+	_exo_plugin.smbList(server_input, username, password, share, rel_path)
+
+func smb_play(server_input: String, username: String, password: String, share: String, rel_path: String, display_name: String) -> void:
+	_clear_active_local_info()
+	_clear_subtitle()
+	_clear_audio_tracks()
+	active_source = MediaSource.SMB
+	var norm_rel := rel_path.replace("\\", "/")
+	var last_slash := norm_rel.rfind("/")
+	_last_smb_server = server_input
+	_last_smb_user = username
+	_last_smb_pass = password
+	_last_smb_share = share
+	_last_smb_dir = "" if last_slash < 0 else norm_rel.left(last_slash)
+	_has_video_loaded = true
+	current_title = display_name if not display_name.is_empty() else rel_path.get_file()
+	_auto_detect_format(current_title)
+	_apply_projection_visibility()
+	video_info_updated.emit(current_title, video_width, video_height)
+	status_message.emit("Loading SMB video: " + current_title)
+	if _exo_plugin:
+		_exo_plugin.setStereoMode(stereo_mode)
+		_exo_plugin.setFisheyeMode(is_fisheye_active())
+		_exo_plugin.setSwapEyes(swap_eyes)
+		_bind_active_surfaces(true)
+		_exo_plugin.smbPlay(server_input, username, password, share, rel_path)
+	else:
+		status_message.emit("Desktop preview cannot stream SMB video.")
+
+func _on_media_list_ready(json_str: String) -> void:
+	var parsed = JSON.parse_string(json_str)
+	if parsed is Array:
+		media_list_received.emit(parsed)
+		status_message.emit("Found %d local video(s)" % parsed.size())
+	else:
+		media_list_received.emit([])
+		status_message.emit("No local videos found")
+
+func _on_smb_list_ready(json_str: String) -> void:
+	var parsed = JSON.parse_string(json_str)
+	if parsed is Dictionary:
+		smb_list_received.emit(parsed)
+		if bool(parsed.get("ok", false)):
+			var items: Array = parsed.get("items", [])
+			status_message.emit("SMB: %d item(s)" % items.size())
+		else:
+			status_message.emit("SMB error: " + str(parsed.get("error", "Unknown error")))
+	else:
+		smb_list_received.emit({ "ok": false, "error": "Invalid SMB response" })
+
+func _clear_active_smb_info() -> void:
+	_last_smb_server = ""
+	_last_smb_user = ""
+	_last_smb_pass = ""
+	_last_smb_share = ""
+	_last_smb_dir = ""
+
+func _clear_active_local_info() -> void:
+	_last_local_uri = ""
+	_last_local_file_path = ""
+	_last_local_folder = ""
+
+func _clear_audio_tracks() -> void:
+	audio_tracks.clear()
+	_active_audio_idx = -1
+	audio_tracks_updated.emit([], -1)
+
+func select_audio_track(list_idx: int) -> void:
+	if list_idx < 0 or list_idx >= audio_tracks.size():
+		return
+	var track: Dictionary = audio_tracks[list_idx]
+	_active_audio_idx = list_idx
+	if _exo_plugin:
+		_exo_plugin.selectAudioTrack(int(track.get("group_idx", 0)), int(track.get("track_idx", 0)))
+	audio_tracks_updated.emit(audio_tracks, _active_audio_idx)
+	status_message.emit(_tr("status_audio_track", [str(track.get("label", ""))]))
+
+func _on_audio_tracks_changed(json_str: String) -> void:
+	var parsed = JSON.parse_string(json_str)
+	if not (parsed is Array):
+		audio_tracks = []
+		_active_audio_idx = -1
+		audio_tracks_updated.emit([], -1)
+		return
+	audio_tracks = parsed
+	var sel := -1
+	for i in range(audio_tracks.size()):
+		var item = audio_tracks[i]
+		if item is Dictionary and bool(item.get("selected", false)):
+			sel = i
+			break
+	if sel < 0 and not audio_tracks.is_empty():
+		sel = 0
+	_active_audio_idx = sel
+	audio_tracks_updated.emit(audio_tracks, _active_audio_idx)
+
+func _clear_subtitle() -> void:
+	_subtitle_cues.clear()
+	_subtitle_name = ""
+	_last_sub_text = ""
+	embedded_sub_tracks.clear()
+	_using_embedded_sub = false
+	_active_embedded_idx = -1
+	_embedded_cue_text = ""
+	_embedded_cue_texture = null
+	_embedded_cue_bmp_size = Vector2i.ZERO
+	if _subtitle_label:
+		_subtitle_label.text = ""
+		_subtitle_label.visible = false
+	if _subtitle_sprite:
+		_subtitle_sprite.texture = null
+		_subtitle_sprite.visible = false
+	subtitle_status_changed.emit(_subtitle_enabled, _subtitle_name)
+	embedded_sub_tracks_updated.emit([], -1)
+
+func _update_subtitle_display() -> void:
+	if _subtitle_label == null:
+		return
+	if not _has_video_loaded or not _subtitle_enabled:
+		if _subtitle_label.visible:
+			_subtitle_label.visible = false
+		if _subtitle_sprite and _subtitle_sprite.visible:
+			_subtitle_sprite.visible = false
+		_last_sub_text = ""
+		return
+	if _using_embedded_sub and _embedded_cue_texture != null:
+		if _subtitle_label.visible:
+			_subtitle_label.visible = false
+		_last_sub_text = ""
+		if _subtitle_sprite:
+			_subtitle_sprite.texture = _embedded_cue_texture
+			_apply_subtitle_sprite_scale()
+			_subtitle_sprite.visible = true
+		return
+	if _subtitle_sprite and _subtitle_sprite.visible:
+		_subtitle_sprite.visible = false
+	var text := ""
+	if _using_embedded_sub:
+		text = _embedded_cue_text
+	elif _exo_plugin != null and not _subtitle_cues.is_empty():
+		var pos_ms: int = _exo_plugin.getPositionMs()
+		text = SubtitleParserScript.find_cue_text(_subtitle_cues, pos_ms)
+	if text != _last_sub_text:
+		_last_sub_text = text
+		_subtitle_label.text = text
+		_subtitle_label.visible = not text.is_empty()
+
+func select_embedded_subtitle(list_idx: int) -> void:
+	if list_idx < 0 or list_idx >= embedded_sub_tracks.size():
+		_using_embedded_sub = false
+		_active_embedded_idx = -1
+		_embedded_cue_text = ""
+		_embedded_cue_texture = null
+		_embedded_cue_bmp_size = Vector2i.ZERO
+		if _exo_plugin:
+			_exo_plugin.selectEmbeddedSubtitle(-1, -1)
+		_last_sub_text = ""
+		_update_subtitle_display()
+		embedded_sub_tracks_updated.emit(embedded_sub_tracks, _active_embedded_idx)
+		return
+	var track: Dictionary = embedded_sub_tracks[list_idx]
+	_subtitle_cues.clear()
+	_subtitle_name = str(track.get("label", "Built-in Subtitle"))
+	_using_embedded_sub = true
+	_active_embedded_idx = list_idx
+	_subtitle_enabled = true
+	_embedded_cue_text = ""
+	_embedded_cue_texture = null
+	_embedded_cue_bmp_size = Vector2i.ZERO
+	_last_sub_text = ""
+	if _exo_plugin:
+		_exo_plugin.selectEmbeddedSubtitle(int(track.get("group_idx", 0)), int(track.get("track_idx", 0)))
+	_update_subtitle_display()
+	subtitle_status_changed.emit(_subtitle_enabled, _subtitle_name)
+	embedded_sub_tracks_updated.emit(embedded_sub_tracks, _active_embedded_idx)
+	status_message.emit("Subtitle track: " + _subtitle_name)
+
+func _on_embedded_sub_tracks_changed(json_str: String) -> void:
+	var parsed = JSON.parse_string(json_str)
+	if not (parsed is Array):
+		embedded_sub_tracks = []
+		_active_embedded_idx = -1
+		embedded_sub_tracks_updated.emit([], -1)
+		return
+	embedded_sub_tracks = parsed
+	var selected_idx := -1
+	for i in range(embedded_sub_tracks.size()):
+		var item = embedded_sub_tracks[i]
+		if item is Dictionary and bool(item.get("selected", false)):
+			selected_idx = i
+			break
+	if _subtitle_cues.is_empty():
+		_active_embedded_idx = selected_idx
+		_using_embedded_sub = (selected_idx >= 0)
+		if selected_idx >= 0:
+			_subtitle_name = str(embedded_sub_tracks[selected_idx].get("label", ""))
+			subtitle_status_changed.emit(_subtitle_enabled, _subtitle_name)
+	else:
+		# External subtitle takes priority until the user picks a built-in track.
+		_active_embedded_idx = -1
+	embedded_sub_tracks_updated.emit(embedded_sub_tracks, _active_embedded_idx)
+
+func _on_embedded_cue_changed(text: String) -> void:
+	_embedded_cue_text = text
+	if not text.is_empty():
+		_embedded_cue_texture = null
+		_embedded_cue_bmp_size = Vector2i.ZERO
+	if _subtitle_cues.is_empty() and not embedded_sub_tracks.is_empty():
+		_using_embedded_sub = true
+	if _using_embedded_sub:
+		_update_subtitle_display()
+
+func _on_embedded_cue_bitmap_changed(b64_png: String) -> void:
+	if b64_png.is_empty():
+		_embedded_cue_texture = null
+		_embedded_cue_bmp_size = Vector2i.ZERO
+	else:
+		var png_bytes := Marshalls.base64_to_raw(b64_png)
+		var img := Image.new()
+		if not png_bytes.is_empty() and img.load_png_from_buffer(png_bytes) == OK:
+			_embedded_cue_bmp_size = Vector2i(img.get_width(), img.get_height())
+			_embedded_cue_texture = ImageTexture.create_from_image(img)
+			_embedded_cue_text = ""
+			if _subtitle_cues.is_empty() and not embedded_sub_tracks.is_empty():
+				_using_embedded_sub = true
+		else:
+			_embedded_cue_texture = null
+			_embedded_cue_bmp_size = Vector2i.ZERO
+	if _using_embedded_sub:
+		_update_subtitle_display()
+
+func set_subtitle_enabled(enabled: bool) -> void:
+	_subtitle_enabled = enabled
+	_last_sub_text = ""
+	_update_subtitle_display()
+	subtitle_status_changed.emit(_subtitle_enabled, _subtitle_name)
+
+func set_subtitle_size(scale_val: float) -> void:
+	subtitle_size = clampf(scale_val, 0.5, 2.0)
+	if _subtitle_label:
+		_subtitle_label.pixel_size = SUBTITLE_BASE_PIXEL_SIZE * subtitle_size
+	_apply_subtitle_sprite_scale()
+	_save_view_settings()
+
+func set_subtitle_pos_y(angle_deg: float) -> void:
+	subtitle_pos_deg = clampf(angle_deg, SUBTITLE_MIN_DEG, SUBTITLE_MAX_DEG)
+	_apply_subtitle_transform()
+	_save_view_settings()
+
+func list_subtitles() -> void:
+	if active_source == MediaSource.LOCAL:
+		list_local_subtitles()
+	elif active_source == MediaSource.SMB:
+		list_smb_subtitles()
+	else:
+		smb_sub_list_received.emit({ "ok": false, "error": "Play a local or SMB video first to load subtitles from its folder." })
+
+func list_local_subtitles() -> void:
+	if _exo_plugin == null:
+		smb_sub_list_received.emit({ "ok": false, "source": "local", "error": "Local subtitle browsing is available on Meta Quest 3 (Android)." })
+		return
+	if _last_local_uri.is_empty() and _last_local_file_path.is_empty() and _last_local_folder.is_empty():
+		smb_sub_list_received.emit({ "ok": false, "source": "local", "error": "Play a local video first to browse its folder for subtitles." })
+		return
+	status_message.emit("Scanning local video folder for subtitles…")
+	_exo_plugin.localListSubtitles(_last_local_uri, _last_local_file_path, _last_local_folder)
+
+func load_local_subtitle(path_or_uri: String, display_name: String) -> void:
+	if _exo_plugin == null:
+		status_message.emit("Local subtitle loading is available on Meta Quest 3 (Android).")
+		return
+	status_message.emit("Loading subtitle: " + display_name)
+	_exo_plugin.localLoadSubtitle(path_or_uri, display_name)
+
+func load_subtitle_item(item: Dictionary) -> void:
+	var sub_name: String = str(item.get("name", ""))
+	var sub_path: String = str(item.get("path", ""))
+	if str(item.get("source", "")) == "local":
+		load_local_subtitle(sub_path, sub_name)
+	else:
+		load_smb_subtitle(str(item.get("share", "")), sub_path, sub_name)
+
+func request_all_files_permission() -> void:
+	if _exo_plugin:
+		status_message.emit("Opening All Files Access settings for PW Player…")
+		_exo_plugin.requestAllFilesPermission()
+
+func list_smb_subtitles() -> void:
+	if _exo_plugin == null:
+		smb_sub_list_received.emit({ "ok": false, "source": "smb", "error": "Subtitle loading from SMB is available on Meta Quest 3 (Android)." })
+		return
+	if _last_smb_server.is_empty() or _last_smb_share.is_empty():
+		smb_sub_list_received.emit({ "ok": false, "source": "smb", "error": "Play an SMB video first to load subtitles from its folder." })
+		return
+	status_message.emit("Scanning SMB folder for subtitles…")
+	_exo_plugin.smbListSubtitles(_last_smb_server, _last_smb_user, _last_smb_pass, _last_smb_share, _last_smb_dir)
+
+func load_smb_subtitle(share: String, rel_path: String, display_name: String) -> void:
+	if _exo_plugin == null:
+		status_message.emit("SMB subtitle loading is available on Meta Quest 3 (Android).")
+		return
+	if _last_smb_server.is_empty():
+		status_message.emit("Play an SMB video first to load subtitles.")
+		return
+	status_message.emit("Loading subtitle: " + display_name)
+	_exo_plugin.smbLoadSubtitle(_last_smb_server, _last_smb_user, _last_smb_pass, share, rel_path, display_name)
+
+func _on_local_sub_list_ready(json_str: String) -> void:
+	_on_smb_sub_list_ready(json_str)
+
+func _on_smb_sub_list_ready(json_str: String) -> void:
+	var parsed = JSON.parse_string(json_str)
+	if parsed is Dictionary:
+		smb_sub_list_received.emit(parsed)
+		if bool(parsed.get("ok", false)):
+			var items: Array = parsed.get("items", [])
+			status_message.emit("Found %d subtitle file(s)" % items.size())
+		else:
+			status_message.emit("Subtitle list error: " + str(parsed.get("error", "Unknown error")))
+	else:
+		smb_sub_list_received.emit({ "ok": false, "error": "Invalid subtitle list response" })
+
+func _on_smb_sub_loaded(display_name: String, content: String, err_msg: String) -> void:
+	if not _has_video_loaded:
+		return
+	if not err_msg.is_empty():
+		status_message.emit("Subtitle error: " + err_msg)
+		return
+	var cues: Array[Dictionary] = SubtitleParserScript.parse(display_name, content)
+	if cues.is_empty():
+		status_message.emit("No subtitle cues found in: " + display_name)
+		return
+	_subtitle_cues = cues
+	_subtitle_name = display_name
+	_subtitle_enabled = true
+	_using_embedded_sub = false
+	_active_embedded_idx = -1
+	_embedded_cue_text = ""
+	_embedded_cue_texture = null
+	_embedded_cue_bmp_size = Vector2i.ZERO
+	if _exo_plugin:
+		_exo_plugin.selectEmbeddedSubtitle(-1, -1)
+	_last_sub_text = ""
+	_update_subtitle_display()
+	subtitle_status_changed.emit(_subtitle_enabled, _subtitle_name)
+	embedded_sub_tracks_updated.emit(embedded_sub_tracks, _active_embedded_idx)
+	status_message.emit("Loaded subtitle: %s (%d cues)" % [display_name, cues.size()])

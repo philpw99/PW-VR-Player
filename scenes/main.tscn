@@ -1,0 +1,252 @@
+[gd_scene load_steps=10 format=3 uid="uid://pw_player_main_scene"]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
+[ext_resource type="Script" path="res://scripts/player_controller.gd" id="2_pc"]
+[ext_resource type="Script" path="res://scripts/xr_pointer.gd" id="3_ptr"]
+[ext_resource type="Script" path="res://scripts/vr_ui_panel.gd" id="4_ui"]
+
+[sub_resource type="Environment" id="Environment_1"]
+background_mode = 1
+background_color = Color(0, 0, 0, 0)
+ambient_light_source = 2
+ambient_light_color = Color(0.85, 0.9, 1, 1)
+ambient_light_energy = 0.6
+reflected_light_source = 1
+
+[sub_resource type="StandardMaterial3D" id="Mat_DarkDome"]
+cull_mode = 1
+shading_mode = 0
+albedo_color = Color(0.025, 0.03, 0.045, 1)
+
+[sub_resource type="SphereMesh" id="Mesh_DarkDome"]
+radius = 30.0
+height = 60.0
+radial_segments = 32
+rings = 16
+
+[sub_resource type="QuadMesh" id="Mesh_UIPanel"]
+size = Vector2(1.92, 1.14)
+
+[sub_resource type="Shader" id="Shader_Hand"]
+code = "shader_type spatial;
+render_mode unshaded, blend_mix, depth_draw_opaque;
+
+void fragment() {
+	vec3 n = normalize(NORMAL);
+	vec3 v = normalize(VIEW);
+	vec3 key_dir = normalize(vec3(0.35, 0.72, 0.60));
+	float ndl = clamp(dot(n, key_dir) * 0.5 + 0.5, 0.0, 1.0);
+	float fresnel = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 2.4);
+	vec3 base_col = mix(vec3(0.36, 0.52, 0.70), vec3(0.76, 0.89, 1.0), ndl);
+	ALBEDO = base_col + vec3(0.28, 0.45, 0.62) * fresnel;
+	ALPHA = clamp(0.62 + fresnel * 0.30, 0.0, 0.92);
+}
+"
+
+[sub_resource type="ShaderMaterial" id="Mat_Hand"]
+shader = SubResource("Shader_Hand")
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1_main")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_1")
+
+[node name="DarkVoidDome" type="MeshInstance3D" parent="."]
+visible = false
+cast_shadow = 0
+material_override = SubResource("Mat_DarkDome")
+mesh = SubResource("Mesh_DarkDome")
+
+[node name="XROrigin3D" type="XROrigin3D" parent="." groups=["xr_origin"]]
+
+[node name="XRCamera3D" type="XRCamera3D" parent="XROrigin3D"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, 0)
+near = 0.05
+far = 100.0
+
+[node name="LeftController" type="XRController3D" parent="XROrigin3D"]
+tracker = &"left_hand"
+pose = &"aim"
+
+[node name="LeftPointer" type="Node3D" parent="XROrigin3D/LeftController" node_paths=PackedStringArray("ui_panel_node", "ui_viewport", "controller_mesh", "controller_model_node", "hand_tracker_node", "hand_mesh_node")]
+script = ExtResource("3_ptr")
+is_left = true
+ui_panel_node = NodePath("../../../UIAnchor")
+ui_viewport = NodePath("../../../UIAnchor/UISubViewport")
+controller_mesh = NodePath("../../LeftControllerGrip")
+controller_model_node = NodePath("../../LeftControllerGrip/LeftControllerModel")
+hand_tracker_node = NodePath("../../LeftHandTracker")
+hand_mesh_node = NodePath("../../LeftHandTracker/LeftHandMesh")
+
+[node name="RightController" type="XRController3D" parent="XROrigin3D"]
+tracker = &"right_hand"
+pose = &"aim"
+
+[node name="RightPointer" type="Node3D" parent="XROrigin3D/RightController" node_paths=PackedStringArray("ui_panel_node", "ui_viewport", "controller_mesh", "controller_model_node", "hand_tracker_node", "hand_mesh_node")]
+script = ExtResource("3_ptr")
+is_left = false
+ui_panel_node = NodePath("../../../UIAnchor")
+ui_viewport = NodePath("../../../UIAnchor/UISubViewport")
+controller_mesh = NodePath("../../RightControllerGrip")
+controller_model_node = NodePath("../../RightControllerGrip/RightControllerModel")
+hand_tracker_node = NodePath("../../RightHandTracker")
+hand_mesh_node = NodePath("../../RightHandTracker/RightHandMesh")
+
+[node name="LeftControllerGrip" type="XRNode3D" parent="XROrigin3D"]
+visible = false
+tracker = &"left_hand"
+pose = &"grip"
+
+[node name="LeftControllerModel" type="OpenXRFbRenderModel" parent="XROrigin3D/LeftControllerGrip"]
+render_model_type = 0
+
+[node name="RightControllerGrip" type="XRNode3D" parent="XROrigin3D"]
+visible = false
+tracker = &"right_hand"
+pose = &"grip"
+
+[node name="RightControllerModel" type="OpenXRFbRenderModel" parent="XROrigin3D/RightControllerGrip"]
+render_model_type = 1
+
+[node name="LeftHandTracker" type="XRNode3D" parent="XROrigin3D"]
+visible = false
+tracker = &"/user/hand_tracker/left"
+
+[node name="LeftHandMesh" type="OpenXRFbHandTrackingMesh" parent="XROrigin3D/LeftHandTracker"]
+hand = 0
+material = SubResource("Mat_Hand")
+
+[node name="XRHandModifier3D" type="XRHandModifier3D" parent="XROrigin3D/LeftHandTracker/LeftHandMesh"]
+hand_tracker = &"/user/hand_tracker/left"
+
+[node name="RightHandTracker" type="XRNode3D" parent="XROrigin3D"]
+visible = false
+tracker = &"/user/hand_tracker/right"
+
+[node name="RightHandMesh" type="OpenXRFbHandTrackingMesh" parent="XROrigin3D/RightHandTracker"]
+hand = 1
+material = SubResource("Mat_Hand")
+
+[node name="XRHandModifier3D" type="XRHandModifier3D" parent="XROrigin3D/RightHandTracker/RightHandMesh"]
+hand_tracker = &"/user/hand_tracker/right"
+
+[node name="VideoStage" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.6, 0)
+
+[node name="QuadLeft" type="OpenXRCompositionLayerQuad" parent="VideoStage"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.25, -3.2)
+use_android_surface = true
+android_surface_size = Vector2i(3840, 2160)
+sort_order = -2
+enable_hole_punch = true
+quad_size = Vector2(3.6, 2.025)
+
+[node name="QuadRight" type="OpenXRCompositionLayerQuad" parent="VideoStage"]
+visible = false
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.25, -3.2)
+use_android_surface = true
+android_surface_size = Vector2i(3840, 2160)
+sort_order = -2
+enable_hole_punch = true
+eye_visibility = 2
+quad_size = Vector2(3.6, 2.025)
+
+[node name="CylinderLeft" type="OpenXRCompositionLayerCylinder" parent="VideoStage"]
+visible = false
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.25, 0)
+use_android_surface = true
+android_surface_size = Vector2i(3840, 2160)
+sort_order = -2
+enable_hole_punch = true
+radius = 3.4
+aspect_ratio = 1.77778
+central_angle = 1.48353
+fallback_segments = 32
+
+[node name="CylinderRight" type="OpenXRCompositionLayerCylinder" parent="VideoStage"]
+visible = false
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.25, 0)
+use_android_surface = true
+android_surface_size = Vector2i(3840, 2160)
+sort_order = -2
+enable_hole_punch = true
+eye_visibility = 2
+radius = 3.4
+aspect_ratio = 1.77778
+central_angle = 1.48353
+fallback_segments = 32
+
+[node name="EquirectLeft" type="OpenXRCompositionLayerEquirect" parent="VideoStage"]
+visible = false
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+use_android_surface = true
+android_surface_size = Vector2i(4096, 4096)
+sort_order = -2
+enable_hole_punch = true
+radius = 12.0
+central_horizontal_angle = 6.28318
+upper_vertical_angle = 1.57079
+lower_vertical_angle = 1.57079
+fallback_segments = 48
+
+[node name="EquirectRight" type="OpenXRCompositionLayerEquirect" parent="VideoStage"]
+visible = false
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+use_android_surface = true
+android_surface_size = Vector2i(4096, 4096)
+sort_order = -2
+enable_hole_punch = true
+eye_visibility = 2
+radius = 12.0
+central_horizontal_angle = 6.28318
+upper_vertical_angle = 1.57079
+lower_vertical_angle = 1.57079
+fallback_segments = 48
+
+[node name="UIAnchor" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.984808, 0.173648, 0, -0.173648, 0.984808, 0, 1.32, -1.65)
+
+[node name="UISubViewport" type="SubViewport" parent="UIAnchor"]
+transparent_bg = true
+handle_input_locally = false
+gui_embed_subwindows = true
+size = Vector2i(1280, 760)
+render_target_update_mode = 4
+
+[node name="VRPlayerUI" type="Control" parent="UIAnchor/UISubViewport"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("4_ui")
+
+[node name="UIPanelMesh" type="MeshInstance3D" parent="UIAnchor"]
+cast_shadow = 0
+mesh = SubResource("Mesh_UIPanel")
+
+[node name="WebViewQuad" type="OpenXRCompositionLayerQuad" parent="UIAnchor"]
+visible = false
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.057, -0.004)
+use_android_surface = true
+android_surface_size = Vector2i(1280, 684)
+sort_order = -1
+enable_hole_punch = true
+quad_size = Vector2(1.92, 1.026)
+
+[node name="PlayerController" type="Node3D" parent="." node_paths=PackedStringArray("xr_origin", "xr_camera", "dark_dome", "ui_anchor", "video_stage", "quad_left", "quad_right", "cyl_left", "cyl_right", "eq_left", "eq_right", "webview_quad")]
+script = ExtResource("2_pc")
+xr_origin = NodePath("../XROrigin3D")
+xr_camera = NodePath("../XROrigin3D/XRCamera3D")
+dark_dome = NodePath("../DarkVoidDome")
+ui_anchor = NodePath("../UIAnchor")
+video_stage = NodePath("../VideoStage")
+quad_left = NodePath("../VideoStage/QuadLeft")
+quad_right = NodePath("../VideoStage/QuadRight")
+cyl_left = NodePath("../VideoStage/CylinderLeft")
+cyl_right = NodePath("../VideoStage/CylinderRight")
+eq_left = NodePath("../VideoStage/EquirectLeft")
+eq_right = NodePath("../VideoStage/EquirectRight")
+webview_quad = NodePath("../UIAnchor/WebViewQuad")

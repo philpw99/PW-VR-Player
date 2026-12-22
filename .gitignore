@@ -1,0 +1,14 @@
+# Godot 4+ specific ignores
+.godot/
+/android/build/build/
+/android/build/.gradle/
+/android/build/.kotlin/
+/android/build/libs/
+/android/build/src/main/assets/
+/android/build/local.properties
+/builds/
+*.apk
+*.aab
+*.idsig
+*.TMP
+*.tmp

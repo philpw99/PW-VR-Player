@@ -1,0 +1,580 @@
+extends Node3D
+class_name XRPointer
+
+## Dual-mode VR ray pointer supporting both Quest Controllers and Hand Tracking.
+## Dispatches MouseMotion and MouseButton events into a target SubViewport UI panel.
+
+signal primary_pressed
+signal secondary_pressed
+signal clicked_outside_ui
+signal drag_updated(pointer: Node, dragging: bool, origin: Vector3, forward: Vector3)
+signal scroll_updated(hover_pos: Vector2, hovering_ui: bool, scroll_delta_px: float)
+signal seek_requested(delta_ms: int)
+signal webview_resize_updated(pointer: Node, resizing: bool, edge: Vector2i, origin: Vector3, forward: Vector3)
+
+@export var is_left: bool = false
+@export var max_distance: float = 8.0
+@export var ui_panel_node: Node3D
+@export var ui_viewport: SubViewport
+@export var ui_panel_size: Vector2 = Vector2(1.92, 1.14)
+@export var controller_mesh: Node3D
+@export var controller_model_node: Node3D
+@export var hand_tracker_node: Node3D
+@export var hand_mesh_node: Node3D
+
+var _ray_mesh: MeshInstance3D
+var _dot_mesh: MeshInstance3D
+var _ray_material: StandardMaterial3D
+var _dot_material: StandardMaterial3D
+
+var _controller: XRController3D
+var _hand_tracker: XRHandTracker
+var _hand_joints_root: Node3D
+var _joint_meshes: Array[MeshInstance3D] = []
+var _fb_hand_mesh_ready: bool = false
+var _controller_model_styled: bool = false
+var _controller_unshaded_shader: Shader = null
+
+var _was_pressed: bool = false
+var _was_any_pressed: bool = false
+var _was_gripping: bool = false
+var _last_uv: Vector2 = Vector2(-1, -1)
+var _hovering_ui: bool = false
+var _smoothed_origin: Vector3 = Vector3.ZERO
+var _smoothed_forward: Vector3 = Vector3.FORWARD
+var _has_smooth_pose: bool = false
+var _pinch_active: bool = false
+var _using_hand: bool = false
+var _hand_pinching: bool = false
+var _suppress_click_until_release: bool = false
+var _stick_seek_dir: int = 0
+var _stick_seek_repeat_timer: float = 0.0
+var webview_resize_enabled: bool = false
+var _resizing_border: bool = false
+var _resize_edge: Vector2i = Vector2i.ZERO
+
+const PINCH_ON_DIST := 0.026
+const PINCH_OFF_DIST := 0.040
+const HAND_JOINT_COUNT := 26
+const STICK_SCROLL_DEADZONE := 0.18
+const STICK_SCROLL_SPEED := 720.0
+const STICK_SEEK_THRESHOLD := 0.60
+const STICK_SEEK_RELEASE := 0.35
+const STICK_SEEK_INITIAL_REPEAT := 0.45
+const STICK_SEEK_REPEAT_INTERVAL := 0.35
+const SEEK_BACKWARD_MS := -10000
+const SEEK_FORWARD_MS := 30000
+const RESIZE_INNER_MARGIN := 0.055
+const RESIZE_OUTER_MARGIN := 0.040
+
+func _ready() -> void:
+	_controller = get_parent() as XRController3D
+	if _controller:
+		_controller.button_pressed.connect(_on_controller_button_pressed)
+		if controller_mesh == null:
+			controller_mesh = _controller.get_node_or_null("Mesh") as Node3D
+
+	if controller_model_node and controller_model_node.has_signal("openxr_fb_render_model_loaded"):
+		controller_model_node.connect("openxr_fb_render_model_loaded", _on_controller_model_loaded)
+
+	if hand_mesh_node:
+		if hand_mesh_node.has_signal("openxr_fb_hand_tracking_mesh_ready"):
+			hand_mesh_node.connect("openxr_fb_hand_tracking_mesh_ready", _on_fb_hand_mesh_ready)
+		if hand_mesh_node.has_signal("openxr_fb_hand_tracking_mesh_unavailable"):
+			hand_mesh_node.connect("openxr_fb_hand_tracking_mesh_unavailable", _on_fb_hand_mesh_unavailable)
+
+	_create_pointer_visuals()
+	_create_hand_visuals()
+
+func _on_controller_model_loaded() -> void:
+	_style_controller_render_model()
+
+func _get_controller_unshaded_shader() -> Shader:
+	if _controller_unshaded_shader == null:
+		_controller_unshaded_shader = Shader.new()
+		_controller_unshaded_shader.code = """shader_type spatial;
+render_mode unshaded, cull_back, depth_draw_opaque;
+uniform vec4 albedo_color : source_color = vec4(0.85, 0.87, 0.90, 1.0);
+uniform bool has_albedo_tex = false;
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap;
+void fragment() {
+	vec3 n = normalize(NORMAL);
+	vec3 v = normalize(VIEW);
+	vec3 key_dir = normalize(vec3(0.35, 0.75, 0.56));
+	float ndl = clamp(dot(n, key_dir) * 0.5 + 0.5, 0.0, 1.0);
+	float fresnel = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.0);
+	vec3 base = albedo_color.rgb;
+	if (has_albedo_tex) {
+		base *= texture(albedo_tex, UV).rgb;
+	}
+	ALBEDO = base * (0.48 + 0.52 * ndl) + vec3(0.10, 0.12, 0.16) * fresnel;
+}
+"""
+	return _controller_unshaded_shader
+
+func _style_controller_render_model() -> void:
+	if _controller_model_styled or controller_model_node == null:
+		return
+	if not controller_model_node.has_method("get_render_model_node"):
+		return
+	var root_model: Node = controller_model_node.call("get_render_model_node")
+	if root_model == null:
+		return
+	_apply_unshaded_recursive(root_model)
+	_controller_model_styled = true
+
+func _apply_unshaded_recursive(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if mi.mesh:
+			for s in range(mi.mesh.get_surface_count()):
+				var src_mat: Material = mi.get_active_material(s)
+				var sm := ShaderMaterial.new()
+				sm.shader = _get_controller_unshaded_shader()
+				if src_mat is BaseMaterial3D:
+					var bm := src_mat as BaseMaterial3D
+					sm.set_shader_parameter("albedo_color", bm.albedo_color)
+					if bm.albedo_texture != null:
+						sm.set_shader_parameter("has_albedo_tex", true)
+						sm.set_shader_parameter("albedo_tex", bm.albedo_texture)
+				mi.set_surface_override_material(s, sm)
+	for child in node.get_children():
+		_apply_unshaded_recursive(child)
+
+func _on_fb_hand_mesh_ready() -> void:
+	_fb_hand_mesh_ready = true
+	if _hand_joints_root:
+		_hand_joints_root.visible = false
+
+func _on_fb_hand_mesh_unavailable() -> void:
+	_fb_hand_mesh_ready = false
+
+func _create_pointer_visuals() -> void:
+	_ray_material = StandardMaterial3D.new()
+	_ray_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_ray_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_ray_material.albedo_color = Color(0.28, 0.78, 1.0, 0.75)
+
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.0025
+	cyl.bottom_radius = 0.0025
+	cyl.height = 1.0
+	cyl.radial_segments = 8
+
+	_ray_mesh = MeshInstance3D.new()
+	_ray_mesh.mesh = cyl
+	_ray_mesh.material_override = _ray_material
+	_ray_mesh.top_level = true
+	_ray_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_ray_mesh.visible = false
+	add_child(_ray_mesh)
+
+	_dot_material = StandardMaterial3D.new()
+	_dot_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_dot_material.albedo_color = Color(0.95, 0.98, 1.0, 1.0)
+	_dot_material.no_depth_test = true
+
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.014
+	sphere.height = 0.028
+	sphere.radial_segments = 12
+	sphere.rings = 6
+
+	_dot_mesh = MeshInstance3D.new()
+	_dot_mesh.mesh = sphere
+	_dot_mesh.material_override = _dot_material
+	_dot_mesh.top_level = true
+	_dot_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_dot_mesh.visible = false
+	add_child(_dot_mesh)
+
+func _create_hand_visuals() -> void:
+	_hand_joints_root = Node3D.new()
+	_hand_joints_root.top_level = true
+	_hand_joints_root.visible = false
+	add_child(_hand_joints_root)
+
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(0.55, 0.85, 1.0, 0.72)
+
+	var tip_mat := StandardMaterial3D.new()
+	tip_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tip_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.95)
+
+	var joint_sphere := SphereMesh.new()
+	joint_sphere.radius = 0.008
+	joint_sphere.height = 0.016
+	joint_sphere.radial_segments = 8
+	joint_sphere.rings = 4
+
+	for i in range(HAND_JOINT_COUNT):
+		var m := MeshInstance3D.new()
+		m.mesh = joint_sphere
+		var is_tip := (i == XRHandTracker.HAND_JOINT_THUMB_TIP or i == XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP)
+		m.material_override = tip_mat if is_tip else mat
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if is_tip:
+			m.scale = Vector3.ONE * 1.25
+		_hand_joints_root.add_child(m)
+		_joint_meshes.append(m)
+
+func _on_controller_button_pressed(action_name: String) -> void:
+	if _using_hand:
+		return
+	if action_name == "ax_button" or action_name == "primary_click":
+		primary_pressed.emit()
+	elif action_name == "by_button" or action_name == "secondary_click":
+		secondary_pressed.emit()
+
+func _get_hand_tracker() -> XRHandTracker:
+	var tracker_name := "/user/hand_tracker/left" if is_left else "/user/hand_tracker/right"
+	return XRServer.get_tracker(tracker_name) as XRHandTracker
+
+func is_hand_pinching() -> bool:
+	return _hand_pinching
+
+func suppress_until_release() -> void:
+	_suppress_click_until_release = true
+
+func _is_optical_hand_active(tracker: XRHandTracker) -> bool:
+	if tracker == null or not tracker.has_tracking_data:
+		return false
+	var src := tracker.hand_tracking_source
+	if src == XRHandTracker.HAND_TRACKING_SOURCE_CONTROLLER or src == XRHandTracker.HAND_TRACKING_SOURCE_NOT_TRACKED:
+		return false
+	return true
+
+func _process(delta: float) -> void:
+	var origin := Vector3.ZERO
+	var forward := Vector3.FORWARD
+	var pressed := false
+	var gripping := false
+	var active := false
+
+	# Check optical hand tracking FIRST: on Quest 3, Meta's hand_tracking_aim also keeps
+	# XRController3D active as a virtual aim tracker, so checking controller_active first
+	# would misclassify bare hands as controllers (showing boxes and triggering grip-drag).
+	var controller_active := _controller != null and _controller.get_is_active() and _controller.get_has_tracking_data()
+	_hand_tracker = _get_hand_tracker()
+	var hand_active := _is_optical_hand_active(_hand_tracker)
+
+	if hand_active:
+		_using_hand = true
+		active = true
+		if controller_mesh:
+			controller_mesh.visible = false
+		if hand_tracker_node:
+			hand_tracker_node.visible = true
+		if not _fb_hand_mesh_ready and hand_mesh_node and hand_mesh_node.has_method("get_mesh_instance"):
+			if hand_mesh_node.call("get_mesh_instance") != null:
+				_fb_hand_mesh_ready = true
+		if _fb_hand_mesh_ready:
+			_hand_joints_root.visible = false
+		else:
+			_update_hand_visuals(_hand_tracker)
+
+		var origin_node := get_tree().get_first_node_in_group("xr_origin") as Node3D
+		var origin_xf := origin_node.global_transform if origin_node else Transform3D.IDENTITY
+
+		var thumb_xf := origin_xf * _hand_tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_THUMB_TIP)
+		var index_xf := origin_xf * _hand_tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP)
+		var wrist_xf := origin_xf * _hand_tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_WRIST)
+		var palm_xf := origin_xf * _hand_tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_PALM)
+
+		var dist := thumb_xf.origin.distance_to(index_xf.origin)
+		if _pinch_active:
+			if dist > PINCH_OFF_DIST:
+				_pinch_active = false
+		else:
+			if dist < PINCH_ON_DIST:
+				_pinch_active = true
+
+		# Prefer Meta's stable hand_tracking_aim pose when exposed on XRController3D;
+		# fall back to smoothed wrist-to-palm ray if unavailable.
+		var raw_origin: Vector3
+		var raw_forward: Vector3
+		var aim_pinch := false
+		if controller_active:
+			raw_origin = _controller.global_position
+			raw_forward = -_controller.global_transform.basis.z.normalized()
+			aim_pinch = _controller.get_float("trigger") > 0.65 or _controller.is_button_pressed("trigger_click") or _controller.is_button_pressed("select_button")
+		else:
+			raw_origin = (thumb_xf.origin + index_xf.origin) * 0.5
+			raw_forward = (palm_xf.origin - wrist_xf.origin).normalized()
+			if raw_forward.length_squared() < 0.01:
+				raw_forward = -palm_xf.basis.z.normalized()
+
+		pressed = _pinch_active or aim_pinch
+		# Grab-to-drag video is disabled in hand tracking mode.
+		gripping = false
+
+		if not _has_smooth_pose:
+			_smoothed_origin = raw_origin
+			_smoothed_forward = raw_forward
+			_has_smooth_pose = true
+		else:
+			var t := clampf(delta * 18.0, 0.0, 1.0)
+			_smoothed_origin = _smoothed_origin.lerp(raw_origin, t)
+			_smoothed_forward = _smoothed_forward.slerp(raw_forward, t).normalized()
+
+		origin = _smoothed_origin
+		forward = _smoothed_forward
+	elif controller_active:
+		_using_hand = false
+		_has_smooth_pose = false
+		if not _controller_model_styled and controller_model_node and controller_model_node.has_method("has_render_model_node"):
+			if controller_model_node.call("has_render_model_node"):
+				_style_controller_render_model()
+		if controller_mesh:
+			controller_mesh.visible = true
+		if hand_tracker_node:
+			hand_tracker_node.visible = false
+		_hand_joints_root.visible = false
+		active = true
+		origin = _controller.global_position
+		forward = -_controller.global_transform.basis.z.normalized()
+		pressed = _controller.get_float("trigger") > 0.65 or _controller.is_button_pressed("trigger_click") or _controller.is_button_pressed("select_button")
+		gripping = _controller.get_float("grip") > 0.65 or _controller.is_button_pressed("grip_click") or _controller.is_button_pressed("squeeze")
+	else:
+		_using_hand = false
+		_hand_pinching = false
+		_suppress_click_until_release = false
+		_stick_seek_dir = 0
+		_has_smooth_pose = false
+		if controller_mesh:
+			controller_mesh.visible = false
+		if hand_tracker_node:
+			hand_tracker_node.visible = false
+		_hand_joints_root.visible = false
+		_ray_mesh.visible = false
+		_dot_mesh.visible = false
+		if _was_pressed:
+			_send_mouse_button(_last_uv, false)
+			_was_pressed = false
+		if _was_gripping:
+			drag_updated.emit(self, false, Vector3.ZERO, Vector3.FORWARD)
+			_was_gripping = false
+		if _resizing_border:
+			webview_resize_updated.emit(self, false, Vector2i.ZERO, Vector3.ZERO, Vector3.FORWARD)
+			_resizing_border = false
+		_was_any_pressed = false
+		return
+
+	if not active:
+		_hand_pinching = false
+		return
+
+	_hand_pinching = _using_hand and pressed
+	if not pressed:
+		_suppress_click_until_release = false
+	var effective_pressed := pressed and not _suppress_click_until_release
+
+	# Handle grip-button video surface dragging.
+	if gripping or _was_gripping:
+		drag_updated.emit(self, gripping, origin, forward)
+		_was_gripping = gripping
+
+	var hit_dist := max_distance
+	var hit_point := origin + forward * hit_dist
+	var hit_uv := Vector2(-1, -1)
+	var hit_local := Vector2.ZERO
+	var hitting := false
+	var hover_resize_edge := Vector2i.ZERO
+
+	if ui_panel_node and ui_panel_node.visible and ui_viewport:
+		var res := _intersect_ui_plane(origin, forward, webview_resize_enabled)
+		if res.hit:
+			hit_dist = res.distance
+			hit_point = res.point
+			hit_local = res.local
+			if res.inside:
+				hitting = true
+				hit_uv = res.uv
+			if webview_resize_enabled and not gripping:
+				hover_resize_edge = _detect_resize_edge(hit_local)
+
+	if not webview_resize_enabled and _resizing_border:
+		webview_resize_updated.emit(self, false, Vector2i.ZERO, origin, forward)
+		_resizing_border = false
+
+	# Handle WebView border dragging (takes priority over normal clicks while dragging a border).
+	if _resizing_border:
+		if effective_pressed and not gripping:
+			webview_resize_updated.emit(self, true, _resize_edge, origin, forward)
+		else:
+			webview_resize_updated.emit(self, false, Vector2i.ZERO, origin, forward)
+			_resizing_border = false
+	elif webview_resize_enabled and hover_resize_edge != Vector2i.ZERO and not gripping and effective_pressed and not _was_any_pressed and not _was_pressed:
+		_resizing_border = true
+		_resize_edge = hover_resize_edge
+		webview_resize_updated.emit(self, true, _resize_edge, origin, forward)
+
+	var on_resize_border := _resizing_border or (hover_resize_edge != Vector2i.ZERO)
+	_hovering_ui = hitting or on_resize_border
+
+	# Show laser beam & cursor when pointing at UI, resizing border, dragging surface, or holding controller.
+	var show_ray := gripping or hitting or on_resize_border or (not _using_hand and ui_panel_node and ui_panel_node.visible)
+	_ray_mesh.visible = show_ray
+	_dot_mesh.visible = (hitting or on_resize_border) and not gripping
+
+	if show_ray:
+		var mid := origin + forward * (hit_dist * 0.5)
+		_ray_mesh.global_position = mid
+		var up_axis := Vector3.UP if absf(forward.dot(Vector3.UP)) < 0.98 else Vector3.RIGHT
+		var xform := Transform3D().looking_at(forward, up_axis)
+		# CylinderMesh runs along local Y, so rotate X by 90 deg to align with -Z.
+		_ray_mesh.global_basis = xform.basis * Basis(Vector3.RIGHT, PI * 0.5)
+		_ray_mesh.scale = Vector3(1.0, maxf(0.05, hit_dist), 1.0)
+		if gripping:
+			_ray_material.albedo_color = Color(1.0, 0.72, 0.25, 0.90)
+		elif on_resize_border:
+			_ray_material.albedo_color = Color(0.25, 0.95, 1.0, 0.95) if _resizing_border else Color(0.40, 0.92, 1.0, 0.85)
+		else:
+			_ray_material.albedo_color = Color(0.95, 0.98, 1.0, 0.92) if pressed else (Color(0.35, 0.85, 1.0, 0.85) if hitting else Color(0.35, 0.72, 1.0, 0.35))
+
+	# Handle controller thumbstick inputs:
+	# - Left/Right: seek backward (-10s) / forward (+30s), works whether UI is open or hidden.
+	# - Up/Down: scroll UI lists when UI is visible.
+	if not _using_hand and controller_active:
+		var stick := _controller.get_vector2("primary")
+		if ui_panel_node and ui_panel_node.visible and absf(stick.y) > STICK_SCROLL_DEADZONE:
+			var mag := (absf(stick.y) - STICK_SCROLL_DEADZONE) / (1.0 - STICK_SCROLL_DEADZONE)
+			# Stick up (+Y) scrolls up (decreases scroll_vertical); stick down (-Y) scrolls down.
+			var delta_px := -signf(stick.y) * mag * STICK_SCROLL_SPEED * delta
+			var vp_pos := _uv_to_viewport(hit_uv) if (hitting and ui_viewport) else Vector2(-1.0, -1.0)
+			scroll_updated.emit(vp_pos, hitting, delta_px)
+
+		var horiz_dominant := absf(stick.x) > absf(stick.y)
+		if _stick_seek_dir == 0:
+			if horiz_dominant and absf(stick.x) >= STICK_SEEK_THRESHOLD:
+				_stick_seek_dir = 1 if stick.x > 0.0 else -1
+				_stick_seek_repeat_timer = STICK_SEEK_INITIAL_REPEAT
+				seek_requested.emit(SEEK_FORWARD_MS if _stick_seek_dir > 0 else SEEK_BACKWARD_MS)
+		else:
+			var still_held := (stick.x * float(_stick_seek_dir)) >= STICK_SEEK_RELEASE and horiz_dominant
+			if not still_held:
+				_stick_seek_dir = 0
+			else:
+				_stick_seek_repeat_timer -= delta
+				if _stick_seek_repeat_timer <= 0.0:
+					_stick_seek_repeat_timer = STICK_SEEK_REPEAT_INTERVAL
+					seek_requested.emit(SEEK_FORWARD_MS if _stick_seek_dir > 0 else SEEK_BACKWARD_MS)
+	else:
+		_stick_seek_dir = 0
+
+	if on_resize_border and not gripping:
+		_dot_mesh.global_position = hit_point + ui_panel_node.global_transform.basis.z * 0.008
+		_dot_material.albedo_color = Color(1.0, 0.82, 0.25, 1.0) if _resizing_border else Color(0.25, 0.95, 1.0, 1.0)
+		_dot_mesh.scale = Vector3.ONE * (1.55 if _resizing_border else 1.35)
+		if _was_pressed:
+			_send_mouse_button(_last_uv, false)
+			_was_pressed = false
+	elif hitting and not gripping:
+		_dot_mesh.global_position = hit_point + ui_panel_node.global_transform.basis.z * 0.008
+		_dot_material.albedo_color = Color(0.35, 0.95, 0.65, 1.0) if effective_pressed else Color(1.0, 1.0, 1.0, 1.0)
+		_dot_mesh.scale = Vector3.ONE * (1.25 if effective_pressed else 1.0)
+
+		_send_mouse_motion(hit_uv)
+		if effective_pressed != _was_pressed:
+			_send_mouse_button(hit_uv, effective_pressed)
+			_was_pressed = effective_pressed
+		_last_uv = hit_uv
+	else:
+		# Fresh trigger/pinch outside the UI toggles the UI closed (or back open if hidden).
+		# In hand tracking mode when UI is hidden, require BOTH hands pinching (handled in main.gd)
+		# so accidental single-hand pinches do not pop up the UI.
+		var ui_visible := ui_panel_node != null and ui_panel_node.visible
+		var allow_outside_toggle := (not _using_hand) or ui_visible
+		if allow_outside_toggle and not gripping and effective_pressed and not _was_any_pressed and not _was_pressed:
+			clicked_outside_ui.emit()
+		if _was_pressed and not effective_pressed:
+			_send_mouse_button(_last_uv, false)
+			_was_pressed = false
+
+	_was_any_pressed = pressed
+
+func _update_hand_visuals(tracker: XRHandTracker) -> void:
+	_hand_joints_root.visible = true
+	var origin_node := get_tree().get_first_node_in_group("xr_origin") as Node3D
+	var origin_xf := origin_node.global_transform if origin_node else Transform3D.IDENTITY
+	for i in range(HAND_JOINT_COUNT):
+		var flags := tracker.get_hand_joint_flags(i)
+		var valid := (flags & XRHandTracker.HAND_JOINT_FLAG_POSITION_VALID) != 0
+		_joint_meshes[i].visible = valid
+		if valid:
+			var jxf := origin_xf * tracker.get_hand_joint_transform(i)
+			_joint_meshes[i].global_position = jxf.origin
+
+func _detect_resize_edge(hit_local: Vector2) -> Vector2i:
+	var half_w := ui_panel_size.x * 0.5
+	var half_h := ui_panel_size.y * 0.5
+	# Must be within outer grab margin of the window rectangle.
+	if absf(hit_local.x) > half_w + RESIZE_OUTER_MARGIN or absf(hit_local.y) > half_h + RESIZE_OUTER_MARGIN:
+		return Vector2i.ZERO
+	var ex := 0
+	var ey := 0
+	# Avoid stealing clicks from the top toolbar buttons (especially red X on upper-right) inside the top 76 px.
+	var in_top_toolbar := hit_local.y > (half_h - 0.12) and hit_local.y <= half_h
+	if not in_top_toolbar:
+		if hit_local.x >= half_w - RESIZE_INNER_MARGIN:
+			ex = 1
+		elif hit_local.x <= -half_w + RESIZE_INNER_MARGIN:
+			ex = -1
+		if hit_local.y <= -half_h + RESIZE_INNER_MARGIN:
+			ey = -1
+	# Outer rim of top edge (above the toolbar) also allows resizing top height cleanly.
+	if hit_local.y >= half_h - 0.015 and hit_local.y <= half_h + RESIZE_OUTER_MARGIN and hit_local.x < half_w - 0.16:
+		ey = 1
+	return Vector2i(ex, ey)
+
+func _intersect_ui_plane(origin: Vector3, direction: Vector3, allow_outer_margin: bool = false) -> Dictionary:
+	var panel_xf := ui_panel_node.global_transform
+	var normal := panel_xf.basis.z.normalized()
+	var denom := direction.dot(normal)
+	if absf(denom) < 0.0001:
+		return { "hit": false }
+	var t := (panel_xf.origin - origin).dot(normal) / denom
+	if t < 0.05 or t > max_distance:
+		return { "hit": false }
+	var hit_world := origin + direction * t
+	var hit_local := panel_xf.affine_inverse() * hit_world
+	var half_w := ui_panel_size.x * 0.5
+	var half_h := ui_panel_size.y * 0.5
+	var inside := absf(hit_local.x) <= half_w and absf(hit_local.y) <= half_h
+	var margin := RESIZE_OUTER_MARGIN if allow_outer_margin else 0.0
+	if not inside and (absf(hit_local.x) > half_w + margin or absf(hit_local.y) > half_h + margin):
+		return { "hit": false }
+	var u := clampf((hit_local.x + half_w) / ui_panel_size.x, 0.0, 1.0)
+	var v := clampf(1.0 - ((hit_local.y + half_h) / ui_panel_size.y), 0.0, 1.0)
+	return {
+		"hit": true,
+		"inside": inside,
+		"distance": t,
+		"point": hit_world,
+		"local": Vector2(hit_local.x, hit_local.y),
+		"uv": Vector2(u, v)
+	}
+
+func _uv_to_viewport(uv: Vector2) -> Vector2:
+	return Vector2(uv.x * ui_viewport.size.x, uv.y * ui_viewport.size.y)
+
+func _send_mouse_motion(uv: Vector2) -> void:
+	var ev := InputEventMouseMotion.new()
+	var pos := _uv_to_viewport(uv)
+	ev.position = pos
+	ev.global_position = pos
+	if _last_uv.x >= 0.0:
+		ev.relative = pos - _uv_to_viewport(_last_uv)
+	ui_viewport.push_input(ev)
+
+func _send_mouse_button(uv: Vector2, pressed: bool) -> void:
+	var ev := InputEventMouseButton.new()
+	var pos := _uv_to_viewport(uv)
+	ev.position = pos
+	ev.global_position = pos
+	ev.button_index = MOUSE_BUTTON_LEFT
+	ev.pressed = pressed
+	ui_viewport.push_input(ev)
