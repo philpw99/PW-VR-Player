@@ -343,7 +343,7 @@ func _build_ui() -> void:
 	title_box.add_child(app_row)
 
 	var brand := Label.new()
-	brand.text = "PW PLAYER"
+	brand.text = "PW VR PLAYER"
 	brand.add_theme_font_size_override("font_size", 16)
 	brand.add_theme_color_override("font_color", Color(0.35, 0.80, 1.0))
 	app_row.add_child(brand)
