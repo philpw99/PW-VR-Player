@@ -4,6 +4,8 @@
 
 Video frames are decoded directly onto OpenXR hardware composition layers (`Quad`, `Cylinder`, and `Equirect`) at up to **8K** resolution for maximum clarity and low latency inside the headset.
 
+> **New to PW VR Player?** See the **[Detailed User Guide](docs/USER_GUIDE.md)** for full instructions on controller buttons, hand-tracking gestures (including two-hand pinch to summon the hidden UI), every UI control, SMB/Local/Stream playback, and WebView tips.
+
 ---
 
 ## Screenshots
@@ -76,7 +78,9 @@ Resizable in-VR browser with address bar history, dual-target soft keyboard (add
 │       ├── SmbClientManager.kt         # SMB2/SMB3 share browser & HTTP range streaming server
 │       └── WebViewManager.kt           # VirtualDisplay + Presentation native Android WebView
 ├── addons/godotopenxrvendors/  # Godot OpenXR Vendors plugin (Meta Quest passthrough & hand tracking)
-├── docs/screenshots/           # UI screenshots displayed above
+├── docs/
+│   ├── USER_GUIDE.md           # Detailed usage, controller buttons & hand gesture instructions
+│   └── screenshots/            # UI screenshots displayed above
 ├── project.godot               # Godot 4.7 project configuration
 └── export_presets.cfg          # Meta Quest 3 Android export preset
 ```
