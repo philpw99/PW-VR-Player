@@ -200,6 +200,8 @@ Play direct network video URLs (`http://`, `https://`, `.mp4`, `.mkv`, HLS `.m3u
 
 Browse websites, media servers (Jellyfin, Plex, Emby, local web indexes), and direct video pages inside VR. Opening **WebView** closes any currently playing video and restores your last visited page and window size.
 
+**Note to Stash users:** In order to open videos natively in the player, click on "File Details" and then click on the Stream Link.
+
 ### Top Toolbar Controls
 | Button | Function |
 | :--- | :--- |
