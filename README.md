@@ -1,5 +1,6 @@
-# PW VR Player
-
+<p align="center">
+<img width="512" height="320" alt="PW Player Logo" src="https://github.com/user-attachments/assets/d860f55d-8fa2-444f-83a3-20ac4d4d0e8c" />
+</p>
 **PW VR Player** is a standalone VR video player built for **Meta Quest 3** using **Godot 4.7**, **OpenXR Composition Layers**, and a custom native Android plugin powered by **Media3 ExoPlayer**, **FFmpeg audio decoding**, **SMBJ (SMB2/SMB3)**, and an embedded **Android WebView**.
 
 Video frames are decoded directly onto OpenXR hardware composition layers (`Quad`, `Cylinder`, and `Equirect`) at up to **8K** resolution for maximum clarity and low latency inside the headset.
