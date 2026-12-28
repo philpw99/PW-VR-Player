@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="64 136 384 240" width="512" height="320">
+  <defs>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#D946EF" />
+    </linearGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#94A3B8" />
+      <stop offset="50%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#64748B" />
+    </linearGradient>
+  </defs>
+
+  
+  <rect x="64" y="136" width="384" height="240" rx="72" fill="#0B0F19" />
+
+  
+  <path d="M112 224 C112 196 150 186 256 186 C362 186 400 196 400 224 C408 256 408 286 400 304 C386 328 346 332 314 322 C288 312 274 304 256 304 C238 304 224 312 198 322 C166 332 126 328 112 304 C104 286 104 256 112 224 Z" fill="#0F172A" stroke="url(#rim)" stroke-width="10" />
+
+  
+  <circle cx="148" cy="254" r="8" fill="#172554" opacity="0.85" />
+  <circle cx="364" cy="254" r="8" fill="#172554" opacity="0.85" />
+
+  
+  <text x="256" y="256" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="800" font-size="38" letter-spacing="3" fill="#FFFFFF">
+    PW <tspan fill="url(#accent)">VR</tspan>
+  </text>
+  <text x="256" y="284" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="600" font-size="16" letter-spacing="8" fill="#94A3B8">
+    PLAYER
+  </text>
+</svg>

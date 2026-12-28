@@ -17,6 +17,7 @@ signal webview_resize_updated(pointer: Node, resizing: bool, edge: Vector2i, ori
 @export var ui_panel_node: Node3D
 @export var ui_viewport: SubViewport
 @export var ui_panel_size: Vector2 = Vector2(1.92, 1.14)
+@export var ui_curve_radius: float = 0.0
 @export var controller_mesh: Node3D
 @export var controller_model_node: Node3D
 @export var hand_tracker_node: Node3D
@@ -154,11 +155,13 @@ func _create_pointer_visuals() -> void:
 	_ray_material = StandardMaterial3D.new()
 	_ray_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_ray_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_ray_material.albedo_color = Color(0.28, 0.78, 1.0, 0.75)
+	_ray_material.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_ray_material.render_priority = 20
+	_ray_material.albedo_color = Color(0.42, 0.86, 1.0, 0.90)
 
 	var cyl := CylinderMesh.new()
-	cyl.top_radius = 0.0025
-	cyl.bottom_radius = 0.0025
+	cyl.top_radius = 0.0028
+	cyl.bottom_radius = 0.0028
 	cyl.height = 1.0
 	cyl.radial_segments = 8
 
@@ -172,12 +175,15 @@ func _create_pointer_visuals() -> void:
 
 	_dot_material = StandardMaterial3D.new()
 	_dot_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_dot_material.albedo_color = Color(0.95, 0.98, 1.0, 1.0)
+	_dot_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_dot_material.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_dot_material.render_priority = 25
+	_dot_material.albedo_color = Color(1.0, 1.0, 1.0, 1.0)
 	_dot_material.no_depth_test = true
 
 	var sphere := SphereMesh.new()
-	sphere.radius = 0.014
-	sphere.height = 0.028
+	sphere.radius = 0.015
+	sphere.height = 0.030
 	sphere.radial_segments = 12
 	sphere.rings = 6
 
@@ -247,6 +253,35 @@ func _is_optical_hand_active(tracker: XRHandTracker) -> bool:
 		return false
 	return true
 
+func _is_physical_controller_active() -> bool:
+	if _controller == null or not _controller.get_is_active() or not _controller.get_has_tracking_data():
+		return false
+	# When Quest 3 is in hand-tracking mode, Meta's hand_tracking_aim / hand_interaction_ext
+	# keeps XRController3D active even after a bare hand moves out of camera view.
+	var ctrl_tracker := XRServer.get_tracker(_controller.tracker) as XRPositionalTracker
+	if ctrl_tracker != null:
+		var prof := ctrl_tracker.profile.to_lower()
+		if "hand" in prof:
+			return false
+	# A real physical Touch controller must have an actively tracked grip pose away from uninitialized origin.
+	var grip_node := controller_mesh as XRNode3D
+	if grip_node != null:
+		if not grip_node.get_is_active() or not grip_node.get_has_tracking_data():
+			return false
+		var grip_pose := grip_node.get_pose()
+		if grip_pose == null or not grip_pose.has_tracking_data or grip_pose.tracking_confidence == XRPose.XR_TRACKING_CONFIDENCE_NONE:
+			return false
+		if grip_node.position.length_squared() < 0.0001:
+			return false
+	# If the opposite hand is optically tracked, Quest is in hand-tracking mode.
+	var other_name := "/user/hand_tracker/right" if is_left else "/user/hand_tracker/left"
+	var other_tracker := XRServer.get_tracker(other_name) as XRHandTracker
+	if _is_optical_hand_active(other_tracker):
+		return false
+	if _hand_tracker != null and _hand_tracker.hand_tracking_source == XRHandTracker.HAND_TRACKING_SOURCE_UNOBSTRUCTED:
+		return false
+	return true
+
 func _process(delta: float) -> void:
 	var origin := Vector3.ZERO
 	var forward := Vector3.FORWARD
@@ -255,11 +290,12 @@ func _process(delta: float) -> void:
 	var active := false
 
 	# Check optical hand tracking FIRST: on Quest 3, Meta's hand_tracking_aim also keeps
-	# XRController3D active as a virtual aim tracker, so checking controller_active first
-	# would misclassify bare hands as controllers (showing boxes and triggering grip-drag).
-	var controller_active := _controller != null and _controller.get_is_active() and _controller.get_has_tracking_data()
+	# XRController3D active as a virtual aim tracker, so distinguish aim availability from
+	# a genuine physical Touch controller.
+	var aim_active := _controller != null and _controller.get_is_active() and _controller.get_has_tracking_data()
 	_hand_tracker = _get_hand_tracker()
 	var hand_active := _is_optical_hand_active(_hand_tracker)
+	var controller_active := (not hand_active) and _is_physical_controller_active()
 
 	if hand_active:
 		_using_hand = true
@@ -297,7 +333,7 @@ func _process(delta: float) -> void:
 		var raw_origin: Vector3
 		var raw_forward: Vector3
 		var aim_pinch := false
-		if controller_active:
+		if aim_active:
 			raw_origin = _controller.global_position
 			raw_forward = -_controller.global_transform.basis.z.normalized()
 			aim_pinch = _controller.get_float("trigger") > 0.65 or _controller.is_button_pressed("trigger_click") or _controller.is_button_pressed("select_button")
@@ -379,6 +415,7 @@ func _process(delta: float) -> void:
 
 	var hit_dist := max_distance
 	var hit_point := origin + forward * hit_dist
+	var hit_normal := ui_panel_node.global_transform.basis.z.normalized() if ui_panel_node else Vector3.BACK
 	var hit_uv := Vector2(-1, -1)
 	var hit_local := Vector2.ZERO
 	var hitting := false
@@ -389,6 +426,7 @@ func _process(delta: float) -> void:
 		if res.hit:
 			hit_dist = res.distance
 			hit_point = res.point
+			hit_normal = res.normal
 			hit_local = res.local
 			if res.inside:
 				hitting = true
@@ -433,7 +471,7 @@ func _process(delta: float) -> void:
 		elif on_resize_border:
 			_ray_material.albedo_color = Color(0.25, 0.95, 1.0, 0.95) if _resizing_border else Color(0.40, 0.92, 1.0, 0.85)
 		else:
-			_ray_material.albedo_color = Color(0.95, 0.98, 1.0, 0.92) if pressed else (Color(0.35, 0.85, 1.0, 0.85) if hitting else Color(0.35, 0.72, 1.0, 0.35))
+			_ray_material.albedo_color = Color(1.0, 1.0, 1.0, 0.96) if pressed else (Color(0.42, 0.88, 1.0, 0.92) if hitting else Color(0.40, 0.78, 1.0, 0.50))
 
 	# Handle controller thumbstick inputs:
 	# - Left/Right: seek backward (-10s) / forward (+30s), works whether UI is open or hidden.
@@ -466,14 +504,14 @@ func _process(delta: float) -> void:
 		_stick_seek_dir = 0
 
 	if on_resize_border and not gripping:
-		_dot_mesh.global_position = hit_point + ui_panel_node.global_transform.basis.z * 0.008
+		_dot_mesh.global_position = hit_point + hit_normal * 0.008
 		_dot_material.albedo_color = Color(1.0, 0.82, 0.25, 1.0) if _resizing_border else Color(0.25, 0.95, 1.0, 1.0)
 		_dot_mesh.scale = Vector3.ONE * (1.55 if _resizing_border else 1.35)
 		if _was_pressed:
 			_send_mouse_button(_last_uv, false)
 			_was_pressed = false
 	elif hitting and not gripping:
-		_dot_mesh.global_position = hit_point + ui_panel_node.global_transform.basis.z * 0.008
+		_dot_mesh.global_position = hit_point + hit_normal * 0.008
 		_dot_material.albedo_color = Color(0.35, 0.95, 0.65, 1.0) if effective_pressed else Color(1.0, 1.0, 1.0, 1.0)
 		_dot_mesh.scale = Vector3.ONE * (1.25 if effective_pressed else 1.0)
 
@@ -532,6 +570,60 @@ func _detect_resize_edge(hit_local: Vector2) -> Vector2i:
 
 func _intersect_ui_plane(origin: Vector3, direction: Vector3, allow_outer_margin: bool = false) -> Dictionary:
 	var panel_xf := ui_panel_node.global_transform
+	var half_w := ui_panel_size.x * 0.5
+	var half_h := ui_panel_size.y * 0.5
+	var margin := RESIZE_OUTER_MARGIN if allow_outer_margin else 0.0
+
+	if ui_curve_radius > 0.01:
+		var inv_xf := panel_xf.affine_inverse()
+		var ro := inv_xf * origin
+		var rd := ((inv_xf * (origin + direction)) - ro).normalized()
+		var r := ui_curve_radius
+		var oz := ro.z - r
+		var a := rd.x * rd.x + rd.z * rd.z
+		if a < 0.000001:
+			return { "hit": false }
+		var b := 2.0 * (ro.x * rd.x + oz * rd.z)
+		var c := ro.x * ro.x + oz * oz - r * r
+		var disc := b * b - 4.0 * a * c
+		if disc < 0.0:
+			return { "hit": false }
+		var sq := sqrt(disc)
+		var roots: Array[float] = [(-b - sq) / (2.0 * a), (-b + sq) / (2.0 * a)]
+		var best_t := -1.0
+		for rt: float in roots:
+			if rt >= 0.05 and rt <= max_distance:
+				var hz: float = ro.z + rd.z * rt
+				if r - hz > 0.0:
+					if best_t < 0.0 or rt < best_t:
+						best_t = rt
+		if best_t < 0.0:
+			return { "hit": false }
+		var hit_local_3d := ro + rd * best_t
+		var theta := atan2(hit_local_3d.x, r - hit_local_3d.z)
+		var arc_x := r * theta
+		var local_y := hit_local_3d.y
+		var inside_c := absf(arc_x) <= half_w and absf(local_y) <= half_h
+		if not inside_c and (absf(arc_x) > half_w + margin or absf(local_y) > half_h + margin):
+			return { "hit": false }
+		var hit_world_c := panel_xf * hit_local_3d
+		var dist_c := origin.distance_to(hit_world_c)
+		if dist_c < 0.05 or dist_c > max_distance:
+			return { "hit": false }
+		var local_normal := Vector3(-sin(theta), 0.0, cos(theta))
+		var world_normal := (panel_xf.basis * local_normal).normalized()
+		var u_c := clampf((arc_x + half_w) / ui_panel_size.x, 0.0, 1.0)
+		var v_c := clampf(1.0 - ((local_y + half_h) / ui_panel_size.y), 0.0, 1.0)
+		return {
+			"hit": true,
+			"inside": inside_c,
+			"distance": dist_c,
+			"point": hit_world_c,
+			"normal": world_normal,
+			"local": Vector2(arc_x, local_y),
+			"uv": Vector2(u_c, v_c)
+		}
+
 	var normal := panel_xf.basis.z.normalized()
 	var denom := direction.dot(normal)
 	if absf(denom) < 0.0001:
@@ -541,10 +633,7 @@ func _intersect_ui_plane(origin: Vector3, direction: Vector3, allow_outer_margin
 		return { "hit": false }
 	var hit_world := origin + direction * t
 	var hit_local := panel_xf.affine_inverse() * hit_world
-	var half_w := ui_panel_size.x * 0.5
-	var half_h := ui_panel_size.y * 0.5
 	var inside := absf(hit_local.x) <= half_w and absf(hit_local.y) <= half_h
-	var margin := RESIZE_OUTER_MARGIN if allow_outer_margin else 0.0
 	if not inside and (absf(hit_local.x) > half_w + margin or absf(hit_local.y) > half_h + margin):
 		return { "hit": false }
 	var u := clampf((hit_local.x + half_w) / ui_panel_size.x, 0.0, 1.0)
@@ -554,6 +643,7 @@ func _intersect_ui_plane(origin: Vector3, direction: Vector3, allow_outer_margin
 		"inside": inside,
 		"distance": t,
 		"point": hit_world,
+		"normal": normal,
 		"local": Vector2(hit_local.x, hit_local.y),
 		"uv": Vector2(u, v)
 	}

@@ -19,15 +19,21 @@ signal media_list_received(items: Array)
 signal smb_list_received(result: Dictionary)
 signal smb_sub_list_received(result: Dictionary)
 signal subtitle_status_changed(enabled: bool, loaded_name: String)
+signal subtitle_color_changed(color_key: String)
 signal embedded_sub_tracks_updated(tracks: Array, active_idx: int)
 signal audio_tracks_updated(tracks: Array, active_idx: int)
 signal webview_url_changed(url: String)
 signal webview_video_link_clicked(url: String)
 signal webview_state_changed(is_open: bool)
+signal webview_curved_changed(is_curved: bool)
 signal ui_panel_size_changed(new_size: Vector2)
+signal ui_panel_curve_changed(curve_radius: float)
 signal environment_changed(passthrough_enabled: bool)
 signal settings_changed(projection: int, sub_mode: int, stereo: int, swap_eyes: bool)
 signal language_changed(lang: String)
+signal jellyfin_state_changed(connected: bool, status_text: String)
+signal jellyfin_activity(msg: String)
+signal jellyfin_cast_started
 
 @export var xr_origin: XROrigin3D
 @export var xr_camera: XRCamera3D
@@ -44,6 +50,7 @@ signal language_changed(lang: String)
 @export var eq_left: OpenXRCompositionLayerEquirect
 @export var eq_right: OpenXRCompositionLayerEquirect
 @export var webview_quad: OpenXRCompositionLayerQuad
+@export var webview_cylinder: OpenXRCompositionLayerCylinder
 
 var _xr_interface: OpenXRInterface
 var _exo_plugin: Object = null
@@ -52,8 +59,10 @@ var _surfaces_bound: bool = false
 var _last_left_surface = null
 var _last_right_surface = null
 var _webview_open: bool = false
+var _webview_curved: bool = false
 var _webview_surface_bound: bool = false
 var _last_webview_surface = null
+var _flat_ui_mesh: QuadMesh = null
 var _webview_size: Vector2 = Vector2(1.92, 1.14)
 var _webview_last_url: String = ""
 var _webview_initial_url_applied: bool = false
@@ -68,6 +77,8 @@ const DEFAULT_UI_VP_SIZE := Vector2i(1280, 760)
 const WEBVIEW_BAR_PX := 76.0
 const WEBVIEW_MIN_SIZE := Vector2(1.10, 0.72)
 const WEBVIEW_MAX_SIZE := Vector2(3.40, 2.15)
+const WEBVIEW_CURVE_RADIUS := 2.0
+const WEBVIEW_CURVE_SEGMENTS := 40
 
 var projection_mode: int = ProjectionMode.FLAT
 var flat_sub_mode: int = FlatSubMode.FLAT
@@ -96,8 +107,19 @@ const SUBTITLE_DEFAULT_DEG := -12.0
 const SUBTITLE_MIN_DEG := -80.0
 const SUBTITLE_MAX_DEG := 80.0
 const SUBTITLE_BASE_PIXEL_SIZE := 0.0022
+const SUBTITLE_COLORS := {
+	"white": Color(1.0, 1.0, 1.0, 1.0),
+	"yellow": Color(1.0, 0.92, 0.25, 1.0),
+	"green": Color(0.32, 0.95, 0.42, 1.0),
+	"orange": Color(1.0, 0.62, 0.16, 1.0),
+	"cyan": Color(0.24, 0.94, 1.0, 1.0),
+	"magenta": Color(1.0, 0.34, 0.92, 1.0),
+	"blue": Color(0.35, 0.62, 1.0, 1.0),
+}
+const SUBTITLE_COLOR_ORDER := ["white", "yellow", "green", "orange", "cyan", "magenta", "blue"]
 const SubtitleParserScript := preload("res://scripts/subtitle_parser.gd")
 const I18nScript := preload("res://scripts/i18n.gd")
+const JellyfinClientScript := preload("res://scripts/jellyfin_client.gd")
 
 var language: String = "en"
 
@@ -130,6 +152,7 @@ var _subtitle_enabled: bool = true
 var _subtitle_name: String = ""
 var subtitle_size: float = 1.0
 var subtitle_pos_deg: float = SUBTITLE_DEFAULT_DEG
+var subtitle_color_key: String = "white"
 var _last_sub_text: String = ""
 var _sub_poll_timer: float = 0.0
 var embedded_sub_tracks: Array = []
@@ -141,13 +164,31 @@ var _embedded_cue_bmp_size: Vector2i = Vector2i.ZERO
 var audio_tracks: Array = []
 var _active_audio_idx: int = -1
 
+# Jellyfin WebSocket Cast + playback progress sync state
+var _jellyfin: JellyfinClientScript = null
+var _jf_item_id: String = ""
+var _jf_media_source_id: String = ""
+var _jf_play_session_id: String = ""
+var _jf_pending_seek_ms: int = 0
+var _jf_progress_timer: float = 0.0
+var _jf_last_pos_ms: int = 0
+var _loading_jellyfin_item: bool = false
+
 func _ready() -> void:
 	_load_view_settings()
+	var init_web_surf := _compute_webview_surface_size(_webview_size)
 	if webview_quad:
-		webview_quad.android_surface_size = _compute_webview_surface_size(_webview_size)
+		webview_quad.android_surface_size = init_web_surf
+	if webview_cylinder:
+		webview_cylinder.android_surface_size = init_web_surf
+	if ui_anchor:
+		var pm := ui_anchor.get_node_or_null("UIPanelMesh") as MeshInstance3D
+		if pm and pm.mesh is QuadMesh:
+			_flat_ui_mesh = pm.mesh as QuadMesh
 	_init_openxr()
 	_apply_overall_aa()
 	_init_subtitle_label()
+	_init_jellyfin()
 	_init_exo_plugin()
 	_apply_projection_visibility()
 	_apply_screen_transform()
@@ -186,6 +227,7 @@ func _init_subtitle_label() -> void:
 	_subtitle_sprite.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_subtitle_sprite.visible = false
 
+	_apply_subtitle_color()
 	_apply_subtitle_sprite_scale()
 	_apply_subtitle_transform()
 	if video_stage:
@@ -231,10 +273,13 @@ func _load_view_settings() -> void:
 	stereo_mode = clampi(int(cfg.get_value("video", "stereo_mode", stereo_mode)), StereoMode.MONO, StereoMode.TB)
 	subtitle_size = clampf(float(cfg.get_value("subtitle", "size", subtitle_size)), 0.5, 2.0)
 	subtitle_pos_deg = clampf(float(cfg.get_value("subtitle", "pos_deg", subtitle_pos_deg)), SUBTITLE_MIN_DEG, SUBTITLE_MAX_DEG)
+	var saved_sub_col := str(cfg.get_value("subtitle", "color", "white")).to_lower()
+	subtitle_color_key = saved_sub_col if SUBTITLE_COLORS.has(saved_sub_col) else "white"
 	var wv_w := clampf(float(cfg.get_value("webview", "width", DEFAULT_UI_SIZE.x)), WEBVIEW_MIN_SIZE.x, WEBVIEW_MAX_SIZE.x)
 	var wv_h := clampf(float(cfg.get_value("webview", "height", DEFAULT_UI_SIZE.y)), WEBVIEW_MIN_SIZE.y, WEBVIEW_MAX_SIZE.y)
 	_webview_size = Vector2(wv_w, wv_h)
 	_webview_last_url = str(cfg.get_value("webview", "last_url", "")).strip_edges()
+	_webview_curved = bool(cfg.get_value("webview", "curved", false))
 	language = I18nScript.normalize_lang(str(cfg.get_value("ui", "language", "en")))
 	ui_vertical_pitch = clampf(float(cfg.get_value("ui", "vertical_pitch", ui_vertical_pitch)), deg_to_rad(-75.0), deg_to_rad(75.0))
 
@@ -247,9 +292,11 @@ func _save_view_settings() -> void:
 	cfg.set_value("video", "stereo_mode", stereo_mode)
 	cfg.set_value("subtitle", "size", subtitle_size)
 	cfg.set_value("subtitle", "pos_deg", subtitle_pos_deg)
+	cfg.set_value("subtitle", "color", subtitle_color_key)
 	cfg.set_value("webview", "width", _webview_size.x)
 	cfg.set_value("webview", "height", _webview_size.y)
 	cfg.set_value("webview", "last_url", _webview_last_url)
+	cfg.set_value("webview", "curved", _webview_curved)
 	cfg.set_value("ui", "language", language)
 	cfg.set_value("ui", "vertical_pitch", ui_vertical_pitch)
 	cfg.save(PLAYER_SETTINGS_PATH)
@@ -315,7 +362,7 @@ func _apply_overall_aa() -> void:
 			ui_vp.msaa_2d = Viewport.MSAA_2X
 			ui_vp.anisotropic_filtering_level = Viewport.ANISOTROPY_4X
 
-	for layer in [quad_left, quad_right, cyl_left, cyl_right, eq_left, eq_right, webview_quad]:
+	for layer in [quad_left, quad_right, cyl_left, cyl_right, eq_left, eq_right, webview_quad, webview_cylinder]:
 		if layer:
 			layer.swapchain_state_min_filter = OpenXRCompositionLayer.FILTER_LINEAR
 			layer.swapchain_state_mag_filter = OpenXRCompositionLayer.FILTER_CUBIC
@@ -361,6 +408,17 @@ func _process(delta: float) -> void:
 		if _sub_poll_timer >= 0.08:
 			_sub_poll_timer = 0.0
 			_update_subtitle_display()
+
+	if not _jf_item_id.is_empty() and _jellyfin != null:
+		if _exo_plugin != null:
+			_jf_last_pos_ms = int(_exo_plugin.getPositionMs())
+		_jf_progress_timer += delta
+		if _jf_progress_timer >= 10.0:
+			_jf_progress_timer = 0.0
+			_jellyfin.report_playback_progress(
+				_jf_item_id, _jf_media_source_id, _jf_play_session_id,
+				_jf_last_pos_ms, not is_playing, "TimeUpdate"
+			)
 
 		_poll_timer += delta
 		if _poll_timer >= 0.25:
@@ -525,6 +583,8 @@ func _bind_active_surfaces(force: bool) -> void:
 	_surfaces_bound = (stereo_mode == StereoMode.MONO) or (right_surf != null)
 
 func load_video(path_or_url: String, display_name: String = "") -> void:
+	if not _loading_jellyfin_item:
+		_stop_jellyfin_session()
 	_clear_active_smb_info()
 	_clear_active_local_info()
 	_clear_subtitle()
@@ -546,6 +606,7 @@ func load_video(path_or_url: String, display_name: String = "") -> void:
 		status_message.emit("Desktop preview cannot run ExoPlayer. Deploy to Quest 3 to play: " + current_title)
 
 func load_local_video(uri_or_path: String, display_name: String = "", file_path: String = "", rel_folder: String = "") -> void:
+	_stop_jellyfin_session()
 	_clear_active_smb_info()
 	_clear_subtitle()
 	_clear_audio_tracks()
@@ -643,6 +704,7 @@ func set_swap_eyes(swap: bool) -> void:
 	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
 
 func close_video() -> void:
+	_stop_jellyfin_session()
 	_clear_active_smb_info()
 	_clear_active_local_info()
 	_clear_subtitle()
@@ -855,26 +917,165 @@ func handle_surface_drag(pointer: Node, dragging: bool, _origin: Vector3, forwar
 	video_stage.global_rotation = Vector3(new_pitch, new_yaw, 0.0)
 
 func quit_app() -> void:
+	_stop_jellyfin_session()
 	set_webview_open(false)
 	if _exo_plugin:
 		_exo_plugin.releasePlayer()
 	get_tree().quit()
 
-func _bind_webview_surface(force: bool) -> void:
-	if _exo_plugin == null or _exo_java_class == null or webview_quad == null:
+# --- JELLYFIN WEBSOCKET CAST & PLAYBACK SYNC ---
+
+func _init_jellyfin() -> void:
+	_jellyfin = JellyfinClientScript.new()
+	_jellyfin.name = "JellyfinClient"
+	add_child(_jellyfin)
+	_jellyfin.connection_state_changed.connect(func(conn: bool, txt: String):
+		jellyfin_state_changed.emit(conn, txt)
+		if conn:
+			status_message.emit("Jellyfin: " + txt)
+	)
+	_jellyfin.activity_logged.connect(func(msg: String):
+		jellyfin_activity.emit(msg)
+	)
+	_jellyfin.display_message.connect(func(hdr: String, txt: String):
+		status_message.emit("%s: %s" % [hdr, txt])
+	)
+	_jellyfin.play_requested.connect(_on_jellyfin_play_requested)
+	_jellyfin.playstate_command.connect(_on_jellyfin_playstate_command)
+
+func get_jellyfin_config() -> Dictionary:
+	if _jellyfin == null:
+		return { "server_url": "", "username": "", "password": "", "auto_connect": true, "connected": false }
+	return {
+		"server_url": _jellyfin.server_url,
+		"username": _jellyfin.username,
+		"password": _jellyfin.password,
+		"auto_connect": _jellyfin.auto_connect,
+		"connected": _jellyfin.is_ws_connected()
+	}
+
+func jellyfin_connect(url_in: String, user_in: String, pass_in: String, enable_auto: bool = true) -> void:
+	if _jellyfin:
+		_jellyfin.connect_to_server(url_in, user_in, pass_in, enable_auto)
+
+func jellyfin_disconnect() -> void:
+	_stop_jellyfin_session()
+	if _jellyfin:
+		_jellyfin.disconnect_from_server()
+
+func jellyfin_set_auto_connect(enabled: bool) -> void:
+	if _jellyfin:
+		_jellyfin.set_auto_connect(enabled)
+
+func _stop_jellyfin_session() -> void:
+	if _jf_item_id.is_empty():
 		return
-	var surf = webview_quad.get_android_surface()
+	var pos := int(_exo_plugin.getPositionMs()) if _exo_plugin != null else _jf_last_pos_ms
+	if _jellyfin != null:
+		_jellyfin.report_playback_stopped(_jf_item_id, _jf_media_source_id, _jf_play_session_id, pos)
+	_jf_item_id = ""
+	_jf_media_source_id = ""
+	_jf_play_session_id = ""
+	_jf_pending_seek_ms = 0
+	_jf_progress_timer = 0.0
+	_jf_last_pos_ms = 0
+
+func _on_jellyfin_play_requested(payload: Dictionary) -> void:
+	var url := str(payload.get("url", "")).strip_edges()
+	if url.is_empty():
+		return
+	var title := str(payload.get("title", "Jellyfin Video"))
+	if _webview_open:
+		set_webview_open(false)
+	_stop_jellyfin_session()
+
+	_jf_item_id = str(payload.get("item_id", ""))
+	_jf_media_source_id = str(payload.get("media_source_id", ""))
+	_jf_play_session_id = str(payload.get("play_session_id", ""))
+	_jf_pending_seek_ms = int(payload.get("start_position_ms", 0))
+	_jf_last_pos_ms = _jf_pending_seek_ms
+	_jf_progress_timer = 0.0
+
+	_loading_jellyfin_item = true
+	load_video(url, title)
+	_loading_jellyfin_item = false
+
+	if _jellyfin != null:
+		_jellyfin.report_playback_start(_jf_item_id, _jf_media_source_id, _jf_play_session_id, _jf_pending_seek_ms, false)
+		var sub_url := str(payload.get("subtitle_url", "")).strip_edges()
+		var sub_name := str(payload.get("subtitle_name", "Jellyfin.srt"))
+		if not sub_url.is_empty():
+			var expected_item := _jf_item_id
+			_jellyfin.fetch_text_url(sub_url, func(ok: bool, content: String):
+				if ok and not content.is_empty() and _jf_item_id == expected_item:
+					_on_smb_sub_loaded(sub_name, content, "")
+			)
+	jellyfin_cast_started.emit()
+
+func _on_jellyfin_playstate_command(cmd: String, seek_ms: int) -> void:
+	match cmd:
+		"PlayPause":
+			toggle_play_pause()
+		"Pause":
+			if _exo_plugin:
+				_exo_plugin.pause()
+		"Unpause":
+			if _exo_plugin:
+				_exo_plugin.play()
+		"Stop":
+			close_video()
+		"Seek":
+			_jf_last_pos_ms = maxi(0, seek_ms)
+			seek_to_ms(seek_ms)
+			if not _jf_item_id.is_empty() and _jellyfin != null:
+				_jellyfin.report_playback_progress(
+					_jf_item_id, _jf_media_source_id, _jf_play_session_id,
+					_jf_last_pos_ms, not is_playing, "TimeUpdate"
+				)
+		"Rewind":
+			seek_relative(-10000)
+		"FastForward":
+			seek_relative(30000)
+
+func _get_active_webview_layer() -> OpenXRCompositionLayer:
+	if _webview_curved and webview_cylinder != null:
+		return webview_cylinder
+	return webview_quad
+
+func _bind_webview_surface(force: bool) -> void:
+	var active_layer := _get_active_webview_layer()
+	if _exo_plugin == null or _exo_java_class == null or active_layer == null:
+		return
+	var surf = active_layer.get_android_surface()
 	if surf == null:
 		return
 	if not force and surf == _last_webview_surface and _webview_surface_bound:
 		return
 	_last_webview_surface = surf
-	var sz := webview_quad.android_surface_size
+	var sz := active_layer.android_surface_size
 	_exo_java_class.call("setWebViewSurfaceStatic", surf, sz.x, sz.y)
 	_webview_surface_bound = true
 
 func is_webview_open() -> bool:
 	return _webview_open
+
+func is_webview_curved() -> bool:
+	return _webview_curved
+
+func set_webview_curved(curved: bool) -> void:
+	if _webview_curved == curved:
+		webview_curved_changed.emit(_webview_curved)
+		return
+	_webview_curved = curved
+	_save_view_settings()
+	if _webview_open:
+		if webview_quad:
+			webview_quad.visible = not _webview_curved
+		if webview_cylinder:
+			webview_cylinder.visible = _webview_curved
+		_webview_surface_bound = false
+		apply_ui_panel_size(_webview_size, true)
+	webview_curved_changed.emit(_webview_curved)
 
 func get_webview_last_url() -> String:
 	return _webview_last_url
@@ -890,9 +1091,64 @@ func _compute_webview_surface_size(size_m: Vector2) -> Vector2i:
 	return Vector2i(vp_w, web_vp_h)
 
 func get_webview_surface_size() -> Vector2i:
-	if webview_quad:
-		return webview_quad.android_surface_size
+	var active_layer := _get_active_webview_layer()
+	if active_layer:
+		return active_layer.android_surface_size
 	return Vector2i(1280, 684)
+
+func _build_curved_ui_mesh(size_m: Vector2, radius: float) -> ArrayMesh:
+	var segs := WEBVIEW_CURVE_SEGMENTS
+	var half_h := size_m.y * 0.5
+	var total_angle := clampf(size_m.x / radius, 0.05, PI * 0.92)
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var indices := PackedInt32Array()
+	verts.resize((segs + 1) * 2)
+	norms.resize((segs + 1) * 2)
+	uvs.resize((segs + 1) * 2)
+	indices.resize(segs * 6)
+
+	for i in range(segs + 1):
+		var u := float(i) / float(segs)
+		var theta := (u - 0.5) * total_angle
+		var sx := sin(theta)
+		var cx := cos(theta)
+		var px := radius * sx
+		var pz := radius * (1.0 - cx)
+		var n := Vector3(-sx, 0.0, cx)
+		var base := i * 2
+		verts[base] = Vector3(px, half_h, pz)
+		norms[base] = n
+		uvs[base] = Vector2(u, 0.0)
+		verts[base + 1] = Vector3(px, -half_h, pz)
+		norms[base + 1] = n
+		uvs[base + 1] = Vector2(u, 1.0)
+
+	var idx := 0
+	for i in range(segs):
+		var tl := i * 2
+		var bl := tl + 1
+		var tr := tl + 2
+		var br := tl + 3
+		# Clockwise front-face winding when viewed from +Z toward -Z
+		indices[idx] = tl
+		indices[idx + 1] = tr
+		indices[idx + 2] = br
+		indices[idx + 3] = tl
+		indices[idx + 4] = br
+		indices[idx + 5] = bl
+		idx += 6
+
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
 
 func apply_ui_panel_size(size_m: Vector2, sync_android_surface: bool) -> void:
 	var clamped := Vector2(
@@ -906,28 +1162,49 @@ func apply_ui_panel_size(size_m: Vector2, sync_android_surface: bool) -> void:
 		vp_w = DEFAULT_UI_VP_SIZE.x
 		vp_h = DEFAULT_UI_VP_SIZE.y
 
+	var curved_now := _webview_open and _webview_curved and webview_cylinder != null
 	if ui_anchor:
 		var panel_mesh := ui_anchor.get_node_or_null("UIPanelMesh") as MeshInstance3D
-		if panel_mesh and panel_mesh.mesh is QuadMesh:
-			(panel_mesh.mesh as QuadMesh).size = clamped
+		if panel_mesh:
+			if _flat_ui_mesh == null:
+				if panel_mesh.mesh is QuadMesh:
+					_flat_ui_mesh = panel_mesh.mesh as QuadMesh
+				else:
+					_flat_ui_mesh = QuadMesh.new()
+			if curved_now:
+				panel_mesh.mesh = _build_curved_ui_mesh(clamped, WEBVIEW_CURVE_RADIUS)
+			else:
+				_flat_ui_mesh.size = clamped
+				if panel_mesh.mesh != _flat_ui_mesh:
+					panel_mesh.mesh = _flat_ui_mesh
 		var ui_vp := ui_anchor.get_node_or_null("UISubViewport") as SubViewport
 		if ui_vp and ui_vp.size != Vector2i(vp_w, vp_h):
 			ui_vp.size = Vector2i(vp_w, vp_h)
 
+	var bar_m := WEBVIEW_BAR_PX * (clamped.y / float(vp_h))
+	var web_h_m := maxf(0.20, clamped.y - bar_m)
 	if webview_quad:
-		var bar_m := WEBVIEW_BAR_PX * (clamped.y / float(vp_h))
-		var web_h_m := maxf(0.20, clamped.y - bar_m)
 		webview_quad.quad_size = Vector2(clamped.x, web_h_m)
 		webview_quad.position = Vector3(0.0, -bar_m * 0.5, -0.004)
-		if sync_android_surface and _webview_open:
-			var web_vp_h := maxi(128, ((vp_h - int(WEBVIEW_BAR_PX)) / 2) * 2)
-			var target_surf := Vector2i(vp_w, web_vp_h)
-			if webview_quad.android_surface_size != target_surf:
-				webview_quad.android_surface_size = target_surf
-				_webview_surface_bound = false
-			_bind_webview_surface(true)
+	if webview_cylinder:
+		var cyl_r := WEBVIEW_CURVE_RADIUS + 0.005
+		var cyl_angle := clampf(clamped.x / WEBVIEW_CURVE_RADIUS, 0.05, PI * 0.92)
+		webview_cylinder.radius = cyl_r
+		webview_cylinder.central_angle = cyl_angle
+		webview_cylinder.aspect_ratio = (cyl_r * cyl_angle) / web_h_m
+		webview_cylinder.position = Vector3(0.0, -bar_m * 0.5, WEBVIEW_CURVE_RADIUS)
+
+	var active_layer := _get_active_webview_layer()
+	if active_layer and sync_android_surface and _webview_open:
+		var web_vp_h := maxi(128, ((vp_h - int(WEBVIEW_BAR_PX)) / 2) * 2)
+		var target_surf := Vector2i(vp_w, web_vp_h)
+		if active_layer.android_surface_size != target_surf:
+			active_layer.android_surface_size = target_surf
+			_webview_surface_bound = false
+		_bind_webview_surface(true)
 
 	ui_panel_size_changed.emit(clamped)
+	ui_panel_curve_changed.emit(WEBVIEW_CURVE_RADIUS if curved_now else 0.0)
 
 func handle_webview_resize(pointer: Node, resizing: bool, edge: Vector2i, ray_origin: Vector3, ray_forward: Vector3) -> void:
 	if not _webview_open or ui_anchor == null:
@@ -975,6 +1252,32 @@ func handle_webview_resize(pointer: Node, resizing: bool, edge: Vector2i, ray_or
 	apply_ui_panel_size(_webview_size, false)
 
 func _project_ray_to_plane(origin: Vector3, direction: Vector3, plane_xf: Transform3D) -> Dictionary:
+	if _webview_open and _webview_curved and webview_cylinder != null:
+		var inv_xf := plane_xf.affine_inverse()
+		var ro := inv_xf * origin
+		var rd := ((inv_xf * (origin + direction)) - ro).normalized()
+		var r := WEBVIEW_CURVE_RADIUS
+		var oz := ro.z - r
+		var a := rd.x * rd.x + rd.z * rd.z
+		if a > 0.000001:
+			var b := 2.0 * (ro.x * rd.x + oz * rd.z)
+			var c := ro.x * ro.x + oz * oz - r * r
+			var disc := b * b - 4.0 * a * c
+			if disc >= 0.0:
+				var sq := sqrt(disc)
+				var roots: Array[float] = [(-b - sq) / (2.0 * a), (-b + sq) / (2.0 * a)]
+				var best_t := -1.0
+				for rt: float in roots:
+					if rt >= 0.05 and rt <= 12.0:
+						var hz: float = ro.z + rd.z * rt
+						if r - hz > 0.0:
+							if best_t < 0.0 or rt < best_t:
+								best_t = rt
+				if best_t > 0.0:
+					var hit_l := ro + rd * best_t
+					var theta := atan2(hit_l.x, r - hit_l.z)
+					return { "hit": true, "local": Vector2(r * theta, hit_l.y) }
+		return { "hit": false }
 	var normal := plane_xf.basis.z.normalized()
 	var denom := direction.dot(normal)
 	if absf(denom) < 0.0001:
@@ -996,7 +1299,9 @@ func set_webview_open(open: bool) -> void:
 	_drag_owner = null
 	_drag_is_webview = false
 	if webview_quad:
-		webview_quad.visible = open
+		webview_quad.visible = open and not _webview_curved
+	if webview_cylinder:
+		webview_cylinder.visible = open and _webview_curved
 	if open:
 		if not _webview_initial_url_applied:
 			_webview_initial_url_applied = true
@@ -1141,12 +1446,24 @@ func _on_playback_state_changed(state: String) -> void:
 		status_message.emit(_tr("status_buffering"))
 	elif state == "ready":
 		status_message.emit(_tr("status_ready", [current_title]))
+		if not _jf_item_id.is_empty() and _jf_pending_seek_ms > 0:
+			var target_ms := _jf_pending_seek_ms
+			_jf_pending_seek_ms = 0
+			seek_to_ms(target_ms)
 	elif state == "ended":
 		status_message.emit(_tr("status_ended"))
+		_stop_jellyfin_session()
 
 func _on_is_playing_changed(playing: bool) -> void:
 	is_playing = playing
 	state_updated.emit(playback_state, playing)
+	if not _jf_item_id.is_empty() and _jellyfin != null:
+		if _exo_plugin != null:
+			_jf_last_pos_ms = int(_exo_plugin.getPositionMs())
+		_jellyfin.report_playback_progress(
+			_jf_item_id, _jf_media_source_id, _jf_play_session_id,
+			_jf_last_pos_ms, not playing, "Unpause" if playing else "Pause"
+		)
 
 func _on_player_error(msg: String) -> void:
 	status_message.emit(_tr("status_error", [msg]))
@@ -1166,6 +1483,7 @@ func smb_list(server_input: String, username: String, password: String, share: S
 	_exo_plugin.smbList(server_input, username, password, share, rel_path)
 
 func smb_play(server_input: String, username: String, password: String, share: String, rel_path: String, display_name: String) -> void:
+	_stop_jellyfin_session()
 	_clear_active_local_info()
 	_clear_subtitle()
 	_clear_audio_tracks()
@@ -1411,6 +1729,22 @@ func set_subtitle_pos_y(angle_deg: float) -> void:
 	subtitle_pos_deg = clampf(angle_deg, SUBTITLE_MIN_DEG, SUBTITLE_MAX_DEG)
 	_apply_subtitle_transform()
 	_save_view_settings()
+
+func _apply_subtitle_color() -> void:
+	var col: Color = SUBTITLE_COLORS.get(subtitle_color_key, Color.WHITE)
+	if _subtitle_label:
+		_subtitle_label.modulate = col
+	if _subtitle_sprite:
+		_subtitle_sprite.modulate = col
+
+func set_subtitle_color(color_key: String) -> void:
+	var norm := color_key.to_lower()
+	if not SUBTITLE_COLORS.has(norm):
+		norm = "white"
+	subtitle_color_key = norm
+	_apply_subtitle_color()
+	_save_view_settings()
+	subtitle_color_changed.emit(subtitle_color_key)
 
 func list_subtitles() -> void:
 	if active_source == MediaSource.LOCAL:

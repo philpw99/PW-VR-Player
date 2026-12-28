@@ -38,10 +38,14 @@ func _ready() -> void:
 	right_pointer.seek_requested.connect(player_controller.handle_stick_horizontal)
 	right_pointer.webview_resize_updated.connect(player_controller.handle_webview_resize)
 
-	# Keep XRPointer bounds and WebView border-resize state synced with PlayerController.
+	# Keep XRPointer bounds, curve state, and WebView border-resize state synced with PlayerController.
 	player_controller.ui_panel_size_changed.connect(func(sz: Vector2):
 		left_pointer.ui_panel_size = sz
 		right_pointer.ui_panel_size = sz
+	)
+	player_controller.ui_panel_curve_changed.connect(func(curve_r: float):
+		left_pointer.ui_curve_radius = curve_r
+		right_pointer.ui_curve_radius = curve_r
 	)
 	player_controller.webview_state_changed.connect(func(is_open: bool):
 		left_pointer.webview_resize_enabled = is_open

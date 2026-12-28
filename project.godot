@@ -14,7 +14,7 @@ config/name="PW Player"
 config/description="Standalone Meta Quest 3 VR video player with OpenXR composition layers, hardware Media3 ExoPlayer decoding, passthrough, and hand tracking."
 run/main_scene="res://scenes/main.tscn"
 config/features=PackedStringArray("4.7", "Mobile")
-config/icon="res://icon.svg"
+config/icon="res://assets/icons/app_icon.png"
 
 [display]
 

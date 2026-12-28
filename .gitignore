@@ -12,3 +12,4 @@
 *.idsig
 *.TMP
 *.tmp
+docs/**/*.import

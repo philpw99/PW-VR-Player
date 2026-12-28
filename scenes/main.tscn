@@ -236,7 +236,19 @@ sort_order = -1
 enable_hole_punch = true
 quad_size = Vector2(1.92, 1.026)
 
-[node name="PlayerController" type="Node3D" parent="." node_paths=PackedStringArray("xr_origin", "xr_camera", "dark_dome", "ui_anchor", "video_stage", "quad_left", "quad_right", "cyl_left", "cyl_right", "eq_left", "eq_right", "webview_quad")]
+[node name="WebViewCylinder" type="OpenXRCompositionLayerCylinder" parent="UIAnchor"]
+visible = false
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.057, 2.0)
+use_android_surface = true
+android_surface_size = Vector2i(1280, 684)
+sort_order = -1
+enable_hole_punch = true
+radius = 2.005
+aspect_ratio = 1.87135
+central_angle = 0.96
+fallback_segments = 32
+
+[node name="PlayerController" type="Node3D" parent="." node_paths=PackedStringArray("xr_origin", "xr_camera", "dark_dome", "ui_anchor", "video_stage", "quad_left", "quad_right", "cyl_left", "cyl_right", "eq_left", "eq_right", "webview_quad", "webview_cylinder")]
 script = ExtResource("2_pc")
 xr_origin = NodePath("../XROrigin3D")
 xr_camera = NodePath("../XROrigin3D/XRCamera3D")
@@ -250,3 +262,4 @@ cyl_right = NodePath("../VideoStage/CylinderRight")
 eq_left = NodePath("../VideoStage/EquirectLeft")
 eq_right = NodePath("../VideoStage/EquirectRight")
 webview_quad = NodePath("../UIAnchor/WebViewQuad")
+webview_cylinder = NodePath("../UIAnchor/WebViewCylinder")

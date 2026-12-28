@@ -49,6 +49,7 @@ var _web_history_panel: PanelContainer
 var _web_history_list: VBoxContainer
 var _web_url_history: Array[String] = []
 var _web_kb_toggle_btn: Button
+var _web_curve_btn: Button
 var _web_touch_area: Control
 var _web_kb_panel: PanelContainer
 var _web_kb_target: int = WebKbTarget.ADDRESS_BAR
@@ -76,6 +77,10 @@ var _sub_load_btn: Button
 var _sub_size_slider: HSlider
 var _sub_pos_slider: HSlider
 var _sub_pos_val_label: Label
+var _sub_color_btn: Button
+var _sub_color_panel: PanelContainer
+var _sub_color_option_btns: Dictionary = {}
+var _sub_color_key: String = "white"
 var _sub_picker_panel: PanelContainer
 var _sub_picker_title_label: Label
 var _sub_picker_scroll: ScrollContainer
@@ -144,6 +149,30 @@ var _url_kb_title_label: Label
 var _shift_on: bool = false
 var _kb_letter_btns: Array[Button] = []
 
+# Network tab sub-panels (SMB & Jellyfin)
+var _net_sub_btns: Array[Button] = []
+var _net_sub_pages: Array[Control] = []
+var _net_active_sub: int = 0
+
+# Jellyfin Cast tab widgets
+var _jf_server_input: LineEdit
+var _jf_user_input: LineEdit
+var _jf_pass_input: LineEdit
+var _jf_active_input: LineEdit
+var _jf_connect_btn: Button
+var _jf_auto_btn: Button
+var _jf_status_dot: ColorRect
+var _jf_status_label: Label
+var _jf_activity_scroll: ScrollContainer
+var _jf_activity_list: VBoxContainer
+var _jf_activity_empty: Label
+var _jf_kb_panel: PanelContainer
+var _jf_kb_title_label: Label
+var _jf_kb_active_key: String = "jf_server_lbl"
+var _jf_kb_letter_btns: Array[Button] = []
+var _jf_connected: bool = false
+var _jf_has_custom_status: bool = false
+
 func _ready() -> void:
 	_load_url_history()
 	_load_web_url_history()
@@ -186,10 +215,15 @@ func attach_controller(pc: PlayerController) -> void:
 	pc.smb_list_received.connect(_on_smb_list_received)
 	pc.smb_sub_list_received.connect(_on_smb_sub_list_received)
 	pc.subtitle_status_changed.connect(_on_subtitle_status_changed)
+	pc.subtitle_color_changed.connect(_on_subtitle_color_changed)
 	pc.embedded_sub_tracks_updated.connect(_on_embedded_sub_tracks_updated)
 	pc.audio_tracks_updated.connect(_on_audio_tracks_updated)
 	pc.webview_url_changed.connect(_on_webview_url_changed)
 	pc.webview_video_link_clicked.connect(_on_webview_video_link_clicked)
+	pc.webview_curved_changed.connect(_on_webview_curved_changed)
+	pc.jellyfin_state_changed.connect(_on_jellyfin_state_changed)
+	pc.jellyfin_activity.connect(_on_jellyfin_activity)
+	pc.jellyfin_cast_started.connect(_on_jellyfin_cast_started)
 	pc.environment_changed.connect(_on_environment_changed)
 	pc.settings_changed.connect(_on_settings_changed)
 	pc.language_changed.connect(set_language)
@@ -201,8 +235,21 @@ func attach_controller(pc: PlayerController) -> void:
 	if _sub_pos_slider:
 		_sub_pos_slider.set_value_no_signal(pc.subtitle_pos_deg)
 	_update_sub_pos_label(pc.subtitle_pos_deg)
+	_on_subtitle_color_changed(pc.subtitle_color_key)
 	if _web_url_input and not pc.get_webview_last_url().is_empty():
 		_web_url_input.text = pc.get_webview_last_url()
+	_on_webview_curved_changed(pc.is_webview_curved())
+	var jf_cfg := pc.get_jellyfin_config()
+	if _jf_server_input:
+		_jf_server_input.text = str(jf_cfg.get("server_url", ""))
+	if _jf_user_input:
+		_jf_user_input.text = str(jf_cfg.get("username", ""))
+	if _jf_pass_input:
+		_jf_pass_input.text = str(jf_cfg.get("password", ""))
+	if _jf_auto_btn:
+		_jf_auto_btn.set_pressed_no_signal(bool(jf_cfg.get("auto_connect", true)))
+	if bool(jf_cfg.get("connected", false)):
+		_on_jellyfin_state_changed(true, "Connected (WebSocket) • Ready for Jellyfin Cast")
 	_refresh_battery_label()
 
 func _build_theme() -> void:
@@ -406,31 +453,141 @@ func _build_ui() -> void:
 	)
 	header.add_child(quit_btn)
 
-	# --- TAB BAR ---
-	var tab_bar := HBoxContainer.new()
-	tab_bar.add_theme_constant_override("separation", 10)
-	root_vbox.add_child(tab_bar)
+	# --- TABBED PANEL SECTION (4 connected tab panels + standalone WebView button) ---
+	var tab_section := VBoxContainer.new()
+	tab_section.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tab_section.add_theme_constant_override("separation", 0)
+	root_vbox.add_child(tab_section)
+
+	var tab_header_row := HBoxContainer.new()
+	tab_header_row.add_theme_constant_override("separation", 18)
+	tab_section.add_child(tab_header_row)
+
+	var tab_strip := HBoxContainer.new()
+	tab_strip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tab_strip.add_theme_constant_override("separation", 4)
+	tab_header_row.add_child(tab_strip)
+
+	var tab_panel_bg := Color(0.095, 0.13, 0.19, 0.98)
+	var tab_panel_border := Color(0.30, 0.66, 0.95, 0.62)
+
+	var tab_inactive := StyleBoxFlat.new()
+	tab_inactive.bg_color = Color(0.062, 0.085, 0.13, 0.92)
+	tab_inactive.corner_radius_top_left = 12
+	tab_inactive.corner_radius_top_right = 12
+	tab_inactive.corner_radius_bottom_left = 0
+	tab_inactive.corner_radius_bottom_right = 0
+	tab_inactive.border_width_top = 1
+	tab_inactive.border_width_left = 1
+	tab_inactive.border_width_right = 1
+	tab_inactive.border_width_bottom = 0
+	tab_inactive.border_color = Color(0.24, 0.36, 0.52, 0.45)
+	tab_inactive.content_margin_left = 16
+	tab_inactive.content_margin_right = 16
+	tab_inactive.content_margin_top = 10
+	tab_inactive.content_margin_bottom = 10
+
+	var tab_hover := tab_inactive.duplicate() as StyleBoxFlat
+	tab_hover.bg_color = Color(0.082, 0.112, 0.168, 0.96)
+	tab_hover.border_color = Color(0.30, 0.55, 0.80, 0.65)
+
+	var tab_active := StyleBoxFlat.new()
+	tab_active.bg_color = tab_panel_bg
+	tab_active.corner_radius_top_left = 12
+	tab_active.corner_radius_top_right = 12
+	tab_active.corner_radius_bottom_left = 0
+	tab_active.corner_radius_bottom_right = 0
+	tab_active.border_width_top = 3
+	tab_active.border_width_left = 2
+	tab_active.border_width_right = 2
+	tab_active.border_width_bottom = 0
+	tab_active.border_color = tab_panel_border
+	tab_active.content_margin_left = 16
+	tab_active.content_margin_right = 16
+	tab_active.content_margin_top = 11
+	tab_active.content_margin_bottom = 11
+	tab_active.expand_margin_bottom = 2.0
 
 	var tab_keys := ["tab_player", "tab_network", "tab_local", "tab_stream"]
 	for i in range(tab_keys.size()):
 		var b := Button.new()
 		_bind_tr(b, tab_keys[i])
 		b.toggle_mode = true
+		b.focus_mode = Control.FOCUS_NONE
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.size_flags_vertical = Control.SIZE_SHRINK_END
+		b.custom_minimum_size = Vector2(0, 48)
+		b.add_theme_stylebox_override("normal", tab_inactive)
+		b.add_theme_stylebox_override("hover", tab_hover)
+		b.add_theme_stylebox_override("pressed", tab_active)
+		b.add_theme_stylebox_override("hover_pressed", tab_active)
+		b.add_theme_color_override("font_color", Color(0.68, 0.77, 0.88))
+		b.add_theme_color_override("font_hover_color", Color(0.88, 0.94, 1.0))
+		b.add_theme_color_override("font_pressed_color", Color(0.97, 0.99, 1.0))
+		b.add_theme_color_override("font_hover_pressed_color", Color(0.97, 0.99, 1.0))
 		b.pressed.connect(_select_tab.bind(i))
-		tab_bar.add_child(b)
+		tab_strip.add_child(b)
 		_tab_bar_btns.append(b)
+
+	# Keep WebView as a distinct standalone rounded action button beside the tab panels
+	var webview_btn_wrap := MarginContainer.new()
+	webview_btn_wrap.add_theme_constant_override("margin_bottom", 6)
+	webview_btn_wrap.size_flags_vertical = Control.SIZE_SHRINK_END
+	tab_header_row.add_child(webview_btn_wrap)
 
 	var webview_tab_btn := Button.new()
 	_bind_tr(webview_tab_btn, "tab_webview")
-	webview_tab_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	webview_tab_btn.focus_mode = Control.FOCUS_NONE
+	webview_tab_btn.custom_minimum_size = Vector2(180, 44)
+	var wv_btn_normal := StyleBoxFlat.new()
+	wv_btn_normal.bg_color = Color(0.14, 0.24, 0.36, 0.96)
+	wv_btn_normal.corner_radius_top_left = 10
+	wv_btn_normal.corner_radius_top_right = 10
+	wv_btn_normal.corner_radius_bottom_left = 10
+	wv_btn_normal.corner_radius_bottom_right = 10
+	wv_btn_normal.border_width_top = 1
+	wv_btn_normal.border_width_bottom = 1
+	wv_btn_normal.border_width_left = 1
+	wv_btn_normal.border_width_right = 1
+	wv_btn_normal.border_color = Color(0.36, 0.76, 1.0, 0.75)
+	wv_btn_normal.content_margin_left = 16
+	wv_btn_normal.content_margin_right = 16
+	wv_btn_normal.content_margin_top = 8
+	wv_btn_normal.content_margin_bottom = 8
+	var wv_btn_hover := wv_btn_normal.duplicate() as StyleBoxFlat
+	wv_btn_hover.bg_color = Color(0.18, 0.34, 0.50, 1.0)
+	wv_btn_hover.border_color = Color(0.50, 0.86, 1.0, 0.95)
+	webview_tab_btn.add_theme_stylebox_override("normal", wv_btn_normal)
+	webview_tab_btn.add_theme_stylebox_override("hover", wv_btn_hover)
+	webview_tab_btn.add_theme_stylebox_override("pressed", wv_btn_hover)
 	webview_tab_btn.pressed.connect(_open_webview)
-	tab_bar.add_child(webview_tab_btn)
+	webview_btn_wrap.add_child(webview_tab_btn)
 
-	# --- PAGES ---
+	# --- PAGES CONTAINER (connected panel body below the 4 tabs) ---
+	var page_panel := PanelContainer.new()
+	page_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var pp_style := StyleBoxFlat.new()
+	pp_style.bg_color = tab_panel_bg
+	pp_style.corner_radius_top_left = 0
+	pp_style.corner_radius_top_right = 12
+	pp_style.corner_radius_bottom_left = 14
+	pp_style.corner_radius_bottom_right = 14
+	pp_style.border_width_top = 2
+	pp_style.border_width_bottom = 2
+	pp_style.border_width_left = 2
+	pp_style.border_width_right = 2
+	pp_style.border_color = tab_panel_border
+	pp_style.content_margin_left = 16
+	pp_style.content_margin_right = 16
+	pp_style.content_margin_top = 12
+	pp_style.content_margin_bottom = 10
+	page_panel.add_theme_stylebox_override("panel", pp_style)
+	tab_section.add_child(page_panel)
+
 	var page_stack := Control.new()
 	page_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root_vbox.add_child(page_stack)
+	page_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	page_panel.add_child(page_stack)
 
 	_pages.append(_build_player_page(page_stack))
 	_pages.append(_build_network_page(page_stack))
@@ -574,22 +731,11 @@ func _build_player_page(parent: Control) -> Control:
 	_time_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	time_row.add_child(_time_label)
 
-	# Transport buttons (with optional Audio Track combo box on the left when multiple audio tracks exist)
+	# Transport buttons + Speed selector to the right of Loop
 	var transport := HBoxContainer.new()
 	transport.add_theme_constant_override("separation", 14)
 	transport.alignment = BoxContainer.ALIGNMENT_CENTER
 	page.add_child(transport)
-
-	_audio_track_dropdown = OptionButton.new()
-	_audio_track_dropdown.visible = false
-	_audio_track_dropdown.clip_text = true
-	_audio_track_dropdown.custom_minimum_size = Vector2(230, 56)
-	_audio_track_dropdown.add_theme_font_size_override("font_size", 18)
-	_audio_track_dropdown.item_selected.connect(func(idx: int):
-		if controller:
-			controller.select_audio_track(idx)
-	)
-	transport.add_child(_audio_track_dropdown)
 
 	var rw_btn := Button.new()
 	rw_btn.text = "−10s"
@@ -619,6 +765,27 @@ func _build_player_page(parent: Control) -> Control:
 		if controller: controller.set_looping(on)
 	)
 	transport.add_child(_loop_btn)
+
+	var speed_gap := Control.new()
+	speed_gap.custom_minimum_size = Vector2(8, 0)
+	transport.add_child(speed_gap)
+
+	var sp_lbl := Label.new()
+	_bind_tr(sp_lbl, "speed")
+	sp_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	transport.add_child(sp_lbl)
+
+	var speeds := [0.5, 1.0, 1.25, 1.5, 2.0]
+	_speed_dropdown = OptionButton.new()
+	for idx in range(speeds.size()):
+		_speed_dropdown.add_item("%sx" % str(speeds[idx]), idx)
+	_speed_dropdown.select(1) # 1.0x default
+	_speed_dropdown.custom_minimum_size = Vector2(116, 54)
+	_speed_dropdown.item_selected.connect(func(idx: int):
+		if controller and idx >= 0 and idx < speeds.size():
+			controller.set_speed(speeds[idx])
+	)
+	transport.add_child(_speed_dropdown)
 
 	# Single compact row for Projection (Flat / VR180 / VR360) + contextual Mode
 	#   Flat  -> Flat | Curve
@@ -683,6 +850,8 @@ func _build_player_page(parent: Control) -> Control:
 		b.toggle_mode = true
 		b.custom_minimum_size = Vector2(0, 42)
 		b.add_theme_font_size_override("font_size", 18)
+		b.add_theme_constant_override("h_separation", 8)
+		b.icon = _make_stereo_mode_icon(i)
 		b.pressed.connect(func(): if controller: controller.set_stereo_mode(i))
 		stereo_row.add_child(b)
 		_stereo_btns.append(b)
@@ -751,7 +920,7 @@ func _build_player_page(parent: Control) -> Control:
 	_sub_size_slider.step = 0.05
 	_sub_size_slider.value = 1.0
 	_sub_size_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_sub_size_slider.custom_minimum_size = Vector2(120, 38)
+	_sub_size_slider.custom_minimum_size = Vector2(96, 38)
 	_sub_size_slider.value_changed.connect(func(v: float): if controller: controller.set_subtitle_size(v))
 	sub_row.add_child(_sub_size_slider)
 
@@ -765,7 +934,7 @@ func _build_player_page(parent: Control) -> Control:
 	_sub_pos_slider.step = 1.0
 	_sub_pos_slider.value = PlayerController.SUBTITLE_DEFAULT_DEG
 	_sub_pos_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_sub_pos_slider.custom_minimum_size = Vector2(120, 38)
+	_sub_pos_slider.custom_minimum_size = Vector2(96, 38)
 	_sub_pos_slider.value_changed.connect(func(v: float):
 		_update_sub_pos_label(v)
 		if controller:
@@ -774,43 +943,58 @@ func _build_player_page(parent: Control) -> Control:
 	sub_row.add_child(_sub_pos_slider)
 
 	_sub_pos_val_label = Label.new()
-	_sub_pos_val_label.custom_minimum_size = Vector2(54, 0)
+	_sub_pos_val_label.custom_minimum_size = Vector2(46, 0)
 	_sub_pos_val_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_sub_pos_val_label.add_theme_font_size_override("font_size", 17)
 	_sub_pos_val_label.add_theme_color_override("font_color", Color(0.75, 0.85, 0.96))
 	_update_sub_pos_label(PlayerController.SUBTITLE_DEFAULT_DEG)
 	sub_row.add_child(_sub_pos_val_label)
 
-	# Speed combo box
-	var spd_row := HBoxContainer.new()
-	spd_row.add_theme_constant_override("separation", 14)
-	page.add_child(spd_row)
+	_sub_color_btn = Button.new()
+	_bind_tr(_sub_color_btn, "sub_color")
+	_sub_color_btn.focus_mode = Control.FOCUS_NONE
+	_sub_color_btn.custom_minimum_size = Vector2(104, 42)
+	_sub_color_btn.add_theme_font_size_override("font_size", 18)
+	_sub_color_btn.add_theme_constant_override("h_separation", 8)
+	_sub_color_btn.icon = _make_color_swatch_icon(Color.WHITE, 16)
+	_sub_color_btn.pressed.connect(_toggle_subtitle_color_picker)
+	sub_row.add_child(_sub_color_btn)
 
-	var sp_lbl := Label.new()
-	_bind_tr(sp_lbl, "speed")
-	sp_lbl.custom_minimum_size = Vector2(128, 0)
-	spd_row.add_child(sp_lbl)
+	# Sound Track row (always visible whether 1 track or multiple)
+	var audio_row := HBoxContainer.new()
+	audio_row.add_theme_constant_override("separation", 10)
+	page.add_child(audio_row)
 
-	var speeds := [0.5, 1.0, 1.25, 1.5, 2.0]
-	_speed_dropdown = OptionButton.new()
-	for idx in range(speeds.size()):
-		_speed_dropdown.add_item("%sx" % str(speeds[idx]), idx)
-	_speed_dropdown.select(1) # 1.0x default
-	_speed_dropdown.custom_minimum_size = Vector2(180, 42)
-	_speed_dropdown.item_selected.connect(func(idx: int):
-		if controller and idx >= 0 and idx < speeds.size():
-			controller.set_speed(speeds[idx])
+	var aud_lbl := Label.new()
+	_bind_tr(aud_lbl, "sound_track")
+	aud_lbl.custom_minimum_size = Vector2(128, 0)
+	audio_row.add_child(aud_lbl)
+
+	_audio_track_dropdown = OptionButton.new()
+	_audio_track_dropdown.clip_text = true
+	_audio_track_dropdown.custom_minimum_size = Vector2(280, 42)
+	_audio_track_dropdown.add_theme_font_size_override("font_size", 18)
+	_audio_track_dropdown.add_item("—", 0)
+	_audio_track_dropdown.select(0)
+	_audio_track_dropdown.disabled = true
+	_audio_track_dropdown.item_selected.connect(func(idx: int):
+		if controller:
+			controller.select_audio_track(idx)
 	)
-	spd_row.add_child(_speed_dropdown)
+	audio_row.add_child(_audio_track_dropdown)
 
-	# Flat Only: Full / Half pixel aspect + Size & Distance sliders
+	var aud_spacer := Control.new()
+	aud_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	audio_row.add_child(aud_spacer)
+
+	# Flat Only: Full / Half pixel aspect + compact Size & Distance sliders
 	var screen_row := HBoxContainer.new()
 	screen_row.add_theme_constant_override("separation", 10)
 	page.add_child(screen_row)
 
 	_flat_only_label = Label.new()
 	_bind_tr(_flat_only_label, "flat_only")
-	_flat_only_label.custom_minimum_size = Vector2(118, 0)
+	_flat_only_label.custom_minimum_size = Vector2(128, 0)
 	screen_row.add_child(_flat_only_label)
 
 	_flat_full_btn = Button.new()
@@ -832,7 +1016,7 @@ func _build_player_page(parent: Control) -> Control:
 	screen_row.add_child(_flat_half_btn)
 
 	var flat_gap := Control.new()
-	flat_gap.custom_minimum_size = Vector2(12, 0)
+	flat_gap.custom_minimum_size = Vector2(18, 0)
 	screen_row.add_child(flat_gap)
 
 	_size_label = Label.new()
@@ -844,10 +1028,13 @@ func _build_player_page(parent: Control) -> Control:
 	_size_slider.max_value = 2.0
 	_size_slider.step = 0.05
 	_size_slider.value = 1.0
-	_size_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_size_slider.custom_minimum_size = Vector2(120, 36)
+	_size_slider.custom_minimum_size = Vector2(180, 36)
 	_size_slider.value_changed.connect(func(v: float): if controller: controller.set_screen_scale(v))
 	screen_row.add_child(_size_slider)
+
+	var dist_gap := Control.new()
+	dist_gap.custom_minimum_size = Vector2(18, 0)
+	screen_row.add_child(dist_gap)
 
 	_dist_label = Label.new()
 	_bind_tr(_dist_label, "distance")
@@ -858,10 +1045,13 @@ func _build_player_page(parent: Control) -> Control:
 	_dist_slider.max_value = 7.5
 	_dist_slider.step = 0.1
 	_dist_slider.value = 3.2
-	_dist_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_dist_slider.custom_minimum_size = Vector2(120, 36)
+	_dist_slider.custom_minimum_size = Vector2(180, 36)
 	_dist_slider.value_changed.connect(func(v: float): if controller: controller.set_screen_distance(v))
 	screen_row.add_child(_dist_slider)
+
+	var screen_spacer := Control.new()
+	screen_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	screen_row.add_child(screen_spacer)
 
 	# Push Language selector to the lower-right corner of the Player tab
 	var bottom_spacer := Control.new()
@@ -900,6 +1090,81 @@ func _build_player_page(parent: Control) -> Control:
 			set_language(code)
 	)
 	lang_row.add_child(_lang_dropdown)
+
+	# Floating Subtitle Color Picker overlay (7 preset colors)
+	_sub_color_panel = PanelContainer.new()
+	_sub_color_panel.visible = false
+	_sub_color_panel.anchor_left = 0.22
+	_sub_color_panel.anchor_right = 0.78
+	_sub_color_panel.anchor_top = 0.22
+	_sub_color_panel.anchor_bottom = 0.61
+	var sc_style := StyleBoxFlat.new()
+	sc_style.bg_color = Color(0.07, 0.10, 0.16, 0.98)
+	sc_style.corner_radius_top_left = 14
+	sc_style.corner_radius_top_right = 14
+	sc_style.corner_radius_bottom_left = 14
+	sc_style.corner_radius_bottom_right = 14
+	sc_style.border_width_top = 2
+	sc_style.border_width_bottom = 2
+	sc_style.border_width_left = 2
+	sc_style.border_width_right = 2
+	sc_style.border_color = Color(0.35, 0.72, 1.0, 0.85)
+	sc_style.content_margin_left = 18
+	sc_style.content_margin_right = 18
+	sc_style.content_margin_top = 14
+	sc_style.content_margin_bottom = 16
+	_sub_color_panel.add_theme_stylebox_override("panel", sc_style)
+	page_root.add_child(_sub_color_panel)
+
+	var sc_vbox := VBoxContainer.new()
+	sc_vbox.add_theme_constant_override("separation", 14)
+	_sub_color_panel.add_child(sc_vbox)
+
+	var sc_hdr := HBoxContainer.new()
+	sc_hdr.add_theme_constant_override("separation", 10)
+	sc_vbox.add_child(sc_hdr)
+
+	var sc_title := Label.new()
+	_bind_tr(sc_title, "sub_color_title")
+	sc_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc_title.add_theme_font_size_override("font_size", 20)
+	sc_title.add_theme_color_override("font_color", Color(0.55, 0.82, 1.0))
+	sc_hdr.add_child(sc_title)
+
+	var sc_close_btn := Button.new()
+	_bind_tr(sc_close_btn, "close")
+	sc_close_btn.custom_minimum_size = Vector2(100, 38)
+	sc_close_btn.pressed.connect(_close_subtitle_color_picker)
+	sc_hdr.add_child(sc_close_btn)
+
+	var sc_grid := GridContainer.new()
+	sc_grid.columns = 4
+	sc_grid.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc_grid.add_theme_constant_override("h_separation", 12)
+	sc_grid.add_theme_constant_override("v_separation", 12)
+	sc_vbox.add_child(sc_grid)
+
+	_sub_color_option_btns.clear()
+	for ckey: String in PlayerController.SUBTITLE_COLOR_ORDER:
+		var col: Color = PlayerController.SUBTITLE_COLORS[ckey]
+		var cb := Button.new()
+		_bind_tr(cb, "color_" + ckey)
+		cb.toggle_mode = true
+		cb.focus_mode = Control.FOCUS_NONE
+		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cb.custom_minimum_size = Vector2(0, 52)
+		cb.add_theme_font_size_override("font_size", 18)
+		cb.add_theme_constant_override("h_separation", 10)
+		cb.icon = _make_color_swatch_icon(col, 20)
+		cb.pressed.connect(func():
+			_on_subtitle_color_changed(ckey)
+			if controller:
+				controller.set_subtitle_color(ckey)
+			_close_subtitle_color_picker()
+		)
+		sc_grid.add_child(cb)
+		_sub_color_option_btns[ckey] = cb
+	_on_subtitle_color_changed(_sub_color_key)
 
 	# Floating SMB subtitle file picker overlay
 	_sub_picker_panel = PanelContainer.new()
@@ -989,6 +1254,7 @@ func _open_embedded_sub_picker() -> void:
 					controller.select_embedded_subtitle(track_list_idx)
 			)
 			_sub_picker_list.add_child(b)
+	_close_subtitle_color_picker()
 	_sub_picker_panel.visible = true
 
 func _on_embedded_sub_tracks_updated(tracks: Array, active_idx: int) -> void:
@@ -1002,8 +1268,11 @@ func _on_audio_tracks_updated(tracks: Array, active_idx: int) -> void:
 	if _audio_track_dropdown == null:
 		return
 	_audio_track_dropdown.clear()
-	if tracks.size() <= 1:
-		_audio_track_dropdown.visible = false
+	_audio_track_dropdown.visible = true
+	if tracks.is_empty():
+		_audio_track_dropdown.add_item("—", 0)
+		_audio_track_dropdown.select(0)
+		_audio_track_dropdown.disabled = true
 		return
 	for i in range(tracks.size()):
 		var item = tracks[i]
@@ -1013,7 +1282,42 @@ func _on_audio_tracks_updated(tracks: Array, active_idx: int) -> void:
 		_audio_track_dropdown.select(active_idx)
 	else:
 		_audio_track_dropdown.select(0)
-	_audio_track_dropdown.visible = true
+	_audio_track_dropdown.disabled = false
+
+func _make_stereo_mode_icon(mode_idx: int) -> ImageTexture:
+	var w := 24
+	var h := 16
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var stroke := Color(0.92, 0.96, 1.0, 0.96)
+	var fill_a := Color(0.45, 0.80, 1.0, 0.34)
+	var fill_b := Color(0.75, 0.92, 1.0, 0.24)
+
+	var draw_rect_box := func(x0: int, y0: int, x1: int, y1: int, fill_col: Color):
+		for y in range(y0, y1 + 1):
+			for x in range(x0, x1 + 1):
+				var is_border := (x == x0 or x == x1 or y == y0 or y == y1)
+				var is_corner := ((x == x0 or x == x1) and (y == y0 or y == y1))
+				if is_corner:
+					continue
+				if is_border:
+					img.set_pixel(x, y, stroke)
+				else:
+					img.set_pixel(x, y, fill_col)
+
+	if mode_idx == 0:
+		# Mono: single full frame
+		draw_rect_box.call(1, 1, w - 2, h - 2, fill_a)
+	elif mode_idx == 1:
+		# SBS: two frames side by side (left | right)
+		draw_rect_box.call(0, 1, 10, h - 2, fill_a)
+		draw_rect_box.call(13, 1, w - 1, h - 2, fill_b)
+	else:
+		# Top-Bottom: two frames stacked vertically (top / bottom)
+		draw_rect_box.call(2, 0, w - 3, 6, fill_a)
+		draw_rect_box.call(2, 9, w - 3, h - 1, fill_b)
+
+	return ImageTexture.create_from_image(img)
 
 func _open_subtitle_picker() -> void:
 	if _sub_picker_panel == null:
@@ -1038,6 +1342,7 @@ func _open_subtitle_picker() -> void:
 	loading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	loading.add_theme_color_override("font_color", Color(0.75, 0.82, 0.92))
 	_sub_picker_list.add_child(loading)
+	_close_subtitle_color_picker()
 	_sub_picker_panel.visible = true
 	if controller:
 		controller.list_subtitles()
@@ -1045,6 +1350,47 @@ func _open_subtitle_picker() -> void:
 func _close_subtitle_picker() -> void:
 	if _sub_picker_panel:
 		_sub_picker_panel.visible = false
+
+func _make_color_swatch_icon(col: Color, sz: int = 16) -> ImageTexture:
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var border := Color(0.10, 0.14, 0.22, 0.95)
+	var rim := Color(0.95, 0.98, 1.0, 0.55)
+	for y in range(sz):
+		for x in range(sz):
+			var edge := (x == 0 or y == 0 or x == sz - 1 or y == sz - 1)
+			var corner := ((x == 0 or x == sz - 1) and (y == 0 or y == sz - 1))
+			if corner:
+				img.set_pixel(x, y, Color(0, 0, 0, 0))
+			elif edge:
+				img.set_pixel(x, y, rim if col.get_luminance() < 0.35 else border)
+			else:
+				img.set_pixel(x, y, col)
+	return ImageTexture.create_from_image(img)
+
+func _toggle_subtitle_color_picker() -> void:
+	if _sub_color_panel == null:
+		return
+	var will_open := not _sub_color_panel.visible
+	if will_open:
+		_close_subtitle_picker()
+	_sub_color_panel.visible = will_open
+
+func _close_subtitle_color_picker() -> void:
+	if _sub_color_panel:
+		_sub_color_panel.visible = false
+
+func _on_subtitle_color_changed(color_key: String) -> void:
+	var norm := color_key.to_lower()
+	if not PlayerController.SUBTITLE_COLORS.has(norm):
+		norm = "white"
+	_sub_color_key = norm
+	var col: Color = PlayerController.SUBTITLE_COLORS[norm]
+	if _sub_color_btn:
+		_sub_color_btn.icon = _make_color_swatch_icon(col, 16)
+	for k in _sub_color_option_btns:
+		var b: Button = _sub_color_option_btns[k]
+		if b:
+			b.set_pressed_no_signal(k == norm)
 
 func _on_smb_sub_list_received(result: Dictionary) -> void:
 	if _sub_picker_list == null:
@@ -1138,6 +1484,140 @@ func _update_sub_pos_label(angle_deg: float) -> void:
 		_sub_pos_val_label.text = "+%d°" % deg_i if deg_i > 0 else "%d°" % deg_i
 
 func _build_network_page(parent: Control) -> Control:
+	var net_root := VBoxContainer.new()
+	net_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	net_root.add_theme_constant_override("separation", 0)
+	parent.add_child(net_root)
+
+	# Sub-tab bar inside Network: "SMB" and "Jellyfin"
+	var sub_bar := HBoxContainer.new()
+	sub_bar.add_theme_constant_override("separation", 4)
+	net_root.add_child(sub_bar)
+
+	var sub_panel_bg := Color(0.072, 0.10, 0.15, 0.96)
+	var sub_panel_border := Color(0.28, 0.60, 0.88, 0.56)
+
+	var sub_inactive := StyleBoxFlat.new()
+	sub_inactive.bg_color = Color(0.055, 0.076, 0.115, 0.90)
+	sub_inactive.corner_radius_top_left = 10
+	sub_inactive.corner_radius_top_right = 10
+	sub_inactive.corner_radius_bottom_left = 0
+	sub_inactive.corner_radius_bottom_right = 0
+	sub_inactive.border_width_top = 1
+	sub_inactive.border_width_left = 1
+	sub_inactive.border_width_right = 1
+	sub_inactive.border_width_bottom = 0
+	sub_inactive.border_color = Color(0.22, 0.34, 0.50, 0.45)
+	sub_inactive.content_margin_left = 20
+	sub_inactive.content_margin_right = 20
+	sub_inactive.content_margin_top = 7
+	sub_inactive.content_margin_bottom = 7
+
+	var sub_hover := sub_inactive.duplicate() as StyleBoxFlat
+	sub_hover.bg_color = Color(0.072, 0.10, 0.15, 0.94)
+	sub_hover.border_color = Color(0.30, 0.54, 0.80, 0.65)
+
+	var sub_active := StyleBoxFlat.new()
+	sub_active.bg_color = sub_panel_bg
+	sub_active.corner_radius_top_left = 10
+	sub_active.corner_radius_top_right = 10
+	sub_active.corner_radius_bottom_left = 0
+	sub_active.corner_radius_bottom_right = 0
+	sub_active.border_width_top = 3
+	sub_active.border_width_left = 2
+	sub_active.border_width_right = 2
+	sub_active.border_width_bottom = 0
+	sub_active.border_color = sub_panel_border
+	sub_active.content_margin_left = 20
+	sub_active.content_margin_right = 20
+	sub_active.content_margin_top = 8
+	sub_active.content_margin_bottom = 8
+	sub_active.expand_margin_bottom = 2.0
+
+	_net_sub_btns.clear()
+	_net_sub_pages.clear()
+	var sub_keys := ["tab_smb", "tab_jellyfin"]
+	for i in range(sub_keys.size()):
+		var sb := Button.new()
+		_bind_tr(sb, sub_keys[i])
+		sb.toggle_mode = true
+		sb.focus_mode = Control.FOCUS_NONE
+		sb.custom_minimum_size = Vector2(150, 38)
+		sb.add_theme_font_size_override("font_size", 18)
+		sb.add_theme_stylebox_override("normal", sub_inactive)
+		sb.add_theme_stylebox_override("hover", sub_hover)
+		sb.add_theme_stylebox_override("pressed", sub_active)
+		sb.add_theme_stylebox_override("hover_pressed", sub_active)
+		sb.add_theme_color_override("font_color", Color(0.68, 0.77, 0.88))
+		sb.add_theme_color_override("font_hover_color", Color(0.88, 0.94, 1.0))
+		sb.add_theme_color_override("font_pressed_color", Color(0.97, 0.99, 1.0))
+		sb.add_theme_color_override("font_hover_pressed_color", Color(0.97, 0.99, 1.0))
+		sb.pressed.connect(_select_network_subtab.bind(i))
+		sub_bar.add_child(sb)
+		_net_sub_btns.append(sb)
+
+	var sub_spacer := Control.new()
+	sub_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sub_bar.add_child(sub_spacer)
+
+	# Connected sub-panel container below SMB / Jellyfin sub-tabs
+	var sub_panel := PanelContainer.new()
+	sub_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var sp_style := StyleBoxFlat.new()
+	sp_style.bg_color = sub_panel_bg
+	sp_style.corner_radius_top_left = 0
+	sp_style.corner_radius_top_right = 10
+	sp_style.corner_radius_bottom_left = 10
+	sp_style.corner_radius_bottom_right = 10
+	sp_style.border_width_top = 2
+	sp_style.border_width_bottom = 2
+	sp_style.border_width_left = 2
+	sp_style.border_width_right = 2
+	sp_style.border_color = sub_panel_border
+	sp_style.content_margin_left = 12
+	sp_style.content_margin_right = 12
+	sp_style.content_margin_top = 10
+	sp_style.content_margin_bottom = 10
+	sub_panel.add_theme_stylebox_override("panel", sp_style)
+	net_root.add_child(sub_panel)
+
+	var sub_stack := Control.new()
+	sub_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sub_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sub_panel.add_child(sub_stack)
+
+	_net_sub_pages.append(_build_smb_panel(sub_stack))
+	_net_sub_pages.append(_build_jellyfin_page(sub_stack))
+	_select_network_subtab(0)
+
+	return net_root
+
+func _select_network_subtab(sub_idx: int) -> void:
+	if _net_active_sub == 0 and sub_idx != 0 and _pages.size() > 1 and _pages[1].visible:
+		_record_current_smb_scroll(true)
+	_close_smb_keyboard()
+	_close_jf_keyboard()
+	_net_active_sub = clampi(sub_idx, 0, maxi(0, _net_sub_pages.size() - 1))
+	for i in range(_net_sub_pages.size()):
+		var is_active := (i == _net_active_sub)
+		_net_sub_pages[i].visible = is_active
+		if i < _net_sub_btns.size():
+			_net_sub_btns[i].button_pressed = is_active
+			_net_sub_btns[i].z_index = 2 if is_active else 0
+	if _net_active_sub == 0 and _pages.size() > 1 and _pages[1].visible:
+		_restore_smb_on_enter()
+
+func _restore_smb_on_enter() -> void:
+	if not _smb_loaded_this_session and not _smb_last_server.is_empty() and controller:
+		_smb_server_input.text = _smb_last_server
+		_smb_user_input.text = _smb_last_user
+		_smb_pass_input.text = _smb_last_pass
+		_smb_connect(_smb_last_server, _smb_last_user, _smb_last_pass, _smb_last_share, _smb_last_path, true)
+	elif _smb_loaded_this_session:
+		var saved_scroll := int(_smb_scroll_positions.get(_current_smb_folder_key(), 0))
+		_schedule_smb_scroll_restore(saved_scroll)
+
+func _build_smb_panel(parent: Control) -> Control:
 	var page := VBoxContainer.new()
 	page.set_anchors_preset(Control.PRESET_FULL_RECT)
 	page.add_theme_constant_override("separation", 10)
@@ -1931,6 +2411,336 @@ func _build_stream_page(parent: Control) -> Control:
 
 	return page
 
+func _build_jellyfin_page(parent: Control) -> Control:
+	var page := VBoxContainer.new()
+	page.set_anchors_preset(Control.PRESET_FULL_RECT)
+	page.add_theme_constant_override("separation", 10)
+	parent.add_child(page)
+
+	# Single connection row: Server URL + User + Password + Connect/Disconnect
+	var conn_row := HBoxContainer.new()
+	conn_row.add_theme_constant_override("separation", 8)
+	page.add_child(conn_row)
+
+	var srv_lbl := Label.new()
+	_bind_tr(srv_lbl, "jf_server_lbl")
+	srv_lbl.add_theme_font_size_override("font_size", 17)
+	conn_row.add_child(srv_lbl)
+
+	_jf_server_input = LineEdit.new()
+	_jf_server_input.placeholder_text = "http://192.168.1.100:8096"
+	_jf_server_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_jf_server_input.size_flags_stretch_ratio = 2.0
+	_jf_server_input.custom_minimum_size = Vector2(220, 44)
+	_jf_server_input.focus_entered.connect(func(): _open_jf_keyboard(_jf_server_input, "jf_server_lbl"))
+	_jf_server_input.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed:
+			_open_jf_keyboard(_jf_server_input, "jf_server_lbl")
+	)
+	conn_row.add_child(_jf_server_input)
+
+	var usr_lbl := Label.new()
+	_bind_tr(usr_lbl, "jf_user_lbl")
+	usr_lbl.add_theme_font_size_override("font_size", 17)
+	conn_row.add_child(usr_lbl)
+
+	_jf_user_input = LineEdit.new()
+	_jf_user_input.placeholder_text = "admin"
+	_jf_user_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_jf_user_input.size_flags_stretch_ratio = 0.85
+	_jf_user_input.custom_minimum_size = Vector2(110, 44)
+	_jf_user_input.focus_entered.connect(func(): _open_jf_keyboard(_jf_user_input, "jf_user_lbl"))
+	_jf_user_input.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed:
+			_open_jf_keyboard(_jf_user_input, "jf_user_lbl")
+	)
+	conn_row.add_child(_jf_user_input)
+
+	var pass_lbl := Label.new()
+	_bind_tr(pass_lbl, "jf_pass_lbl")
+	pass_lbl.add_theme_font_size_override("font_size", 17)
+	conn_row.add_child(pass_lbl)
+
+	_jf_pass_input = LineEdit.new()
+	_jf_pass_input.secret = true
+	_jf_pass_input.placeholder_text = _tr("smb_optional")
+	_jf_pass_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_jf_pass_input.size_flags_stretch_ratio = 0.85
+	_jf_pass_input.custom_minimum_size = Vector2(110, 44)
+	_jf_pass_input.focus_entered.connect(func(): _open_jf_keyboard(_jf_pass_input, "jf_pass_lbl"))
+	_jf_pass_input.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed:
+			_open_jf_keyboard(_jf_pass_input, "jf_pass_lbl")
+	)
+	conn_row.add_child(_jf_pass_input)
+
+	_jf_connect_btn = Button.new()
+	_jf_connect_btn.text = _tr("jf_connect")
+	_jf_connect_btn.focus_mode = Control.FOCUS_NONE
+	_jf_connect_btn.custom_minimum_size = Vector2(126, 44)
+	_jf_connect_btn.pressed.connect(func():
+		_close_jf_keyboard()
+		if controller == null:
+			return
+		if _jf_connected:
+			controller.jellyfin_disconnect()
+		else:
+			var auto_on := _jf_auto_btn.button_pressed if _jf_auto_btn else true
+			controller.jellyfin_connect(_jf_server_input.text, _jf_user_input.text, _jf_pass_input.text, auto_on)
+	)
+	conn_row.add_child(_jf_connect_btn)
+
+	# Status + Auto-Connect row
+	var status_row := HBoxContainer.new()
+	status_row.add_theme_constant_override("separation", 10)
+	page.add_child(status_row)
+
+	_jf_status_dot = ColorRect.new()
+	_jf_status_dot.custom_minimum_size = Vector2(14, 14)
+	_jf_status_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_jf_status_dot.color = Color(0.55, 0.62, 0.72, 1.0)
+	status_row.add_child(_jf_status_dot)
+
+	_jf_status_label = Label.new()
+	_jf_status_label.text = _tr("jf_status_disconnected")
+	_jf_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_jf_status_label.clip_text = true
+	_jf_status_label.add_theme_font_size_override("font_size", 17)
+	_jf_status_label.add_theme_color_override("font_color", Color(0.75, 0.83, 0.94))
+	status_row.add_child(_jf_status_label)
+
+	_jf_auto_btn = Button.new()
+	_bind_tr(_jf_auto_btn, "jf_auto_connect")
+	_jf_auto_btn.toggle_mode = true
+	_jf_auto_btn.button_pressed = true
+	_jf_auto_btn.focus_mode = Control.FOCUS_NONE
+	_jf_auto_btn.custom_minimum_size = Vector2(150, 40)
+	_jf_auto_btn.add_theme_font_size_override("font_size", 17)
+	_jf_auto_btn.toggled.connect(func(on: bool):
+		if controller:
+			controller.jellyfin_set_auto_connect(on)
+	)
+	status_row.add_child(_jf_auto_btn)
+
+	# Body stack: Hint + Live Cast Activity card + floating VR Soft Keyboard
+	var body_stack := Control.new()
+	body_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	page.add_child(body_stack)
+
+	var body_vbox := VBoxContainer.new()
+	body_vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
+	body_vbox.add_theme_constant_override("separation", 10)
+	body_stack.add_child(body_vbox)
+
+	var hint_lbl := Label.new()
+	_bind_tr(hint_lbl, "jf_hint")
+	hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint_lbl.add_theme_font_size_override("font_size", 16)
+	hint_lbl.add_theme_color_override("font_color", Color(0.62, 0.74, 0.88))
+	body_vbox.add_child(hint_lbl)
+
+	var act_panel := PanelContainer.new()
+	act_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var act_style := StyleBoxFlat.new()
+	act_style.bg_color = Color(0.065, 0.09, 0.135, 0.95)
+	act_style.corner_radius_top_left = 10
+	act_style.corner_radius_top_right = 10
+	act_style.corner_radius_bottom_left = 10
+	act_style.corner_radius_bottom_right = 10
+	act_style.border_width_top = 1
+	act_style.border_width_bottom = 1
+	act_style.border_width_left = 1
+	act_style.border_width_right = 1
+	act_style.border_color = Color(0.24, 0.42, 0.62, 0.55)
+	act_style.content_margin_left = 14
+	act_style.content_margin_right = 14
+	act_style.content_margin_top = 10
+	act_style.content_margin_bottom = 10
+	act_panel.add_theme_stylebox_override("panel", act_style)
+	body_vbox.add_child(act_panel)
+
+	var act_vbox := VBoxContainer.new()
+	act_vbox.add_theme_constant_override("separation", 6)
+	act_panel.add_child(act_vbox)
+
+	var act_title := Label.new()
+	_bind_tr(act_title, "jf_activity_title")
+	act_title.add_theme_font_size_override("font_size", 16)
+	act_title.add_theme_color_override("font_color", Color(0.48, 0.80, 1.0))
+	act_vbox.add_child(act_title)
+
+	_jf_activity_scroll = ScrollContainer.new()
+	_jf_activity_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	act_vbox.add_child(_jf_activity_scroll)
+
+	_jf_activity_list = VBoxContainer.new()
+	_jf_activity_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_jf_activity_list.add_theme_constant_override("separation", 4)
+	_jf_activity_scroll.add_child(_jf_activity_list)
+
+	_jf_activity_empty = Label.new()
+	_bind_tr(_jf_activity_empty, "jf_waiting_cast")
+	_jf_activity_empty.add_theme_font_size_override("font_size", 16)
+	_jf_activity_empty.add_theme_color_override("font_color", Color(0.58, 0.68, 0.80))
+	_jf_activity_list.add_child(_jf_activity_empty)
+
+	# Floating soft keyboard overlay for Jellyfin inputs
+	_jf_kb_panel = PanelContainer.new()
+	_jf_kb_panel.visible = false
+	_jf_kb_panel.anchor_left = 0.0
+	_jf_kb_panel.anchor_right = 1.0
+	_jf_kb_panel.anchor_top = 1.0
+	_jf_kb_panel.anchor_bottom = 1.0
+	_jf_kb_panel.offset_top = -340.0
+	var jf_kb_style := StyleBoxFlat.new()
+	jf_kb_style.bg_color = Color(0.07, 0.10, 0.15, 0.98)
+	jf_kb_style.corner_radius_top_left = 14
+	jf_kb_style.corner_radius_top_right = 14
+	jf_kb_style.corner_radius_bottom_left = 14
+	jf_kb_style.corner_radius_bottom_right = 14
+	jf_kb_style.border_width_top = 2
+	jf_kb_style.border_width_bottom = 2
+	jf_kb_style.border_width_left = 2
+	jf_kb_style.border_width_right = 2
+	jf_kb_style.border_color = Color(0.35, 0.72, 1.0, 0.85)
+	jf_kb_style.content_margin_left = 12
+	jf_kb_style.content_margin_right = 12
+	jf_kb_style.content_margin_top = 10
+	jf_kb_style.content_margin_bottom = 10
+	_jf_kb_panel.add_theme_stylebox_override("panel", jf_kb_style)
+	body_stack.add_child(_jf_kb_panel)
+
+	var jf_kb_vbox := VBoxContainer.new()
+	jf_kb_vbox.add_theme_constant_override("separation", 6)
+	_jf_kb_panel.add_child(jf_kb_vbox)
+
+	var jf_kb_hdr := HBoxContainer.new()
+	jf_kb_hdr.add_theme_constant_override("separation", 10)
+	jf_kb_vbox.add_child(jf_kb_hdr)
+
+	_jf_kb_title_label = Label.new()
+	_jf_kb_title_label.text = _tr("editing_fmt", [_tr("jf_server_lbl").trim_suffix(":")])
+	_jf_kb_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_jf_kb_title_label.add_theme_font_size_override("font_size", 16)
+	_jf_kb_title_label.add_theme_color_override("font_color", Color(0.55, 0.82, 1.0))
+	jf_kb_hdr.add_child(_jf_kb_title_label)
+
+	var close_jf_kb_btn := Button.new()
+	_bind_tr(close_jf_kb_btn, "close")
+	close_jf_kb_btn.focus_mode = Control.FOCUS_NONE
+	close_jf_kb_btn.custom_minimum_size = Vector2(110, 36)
+	close_jf_kb_btn.pressed.connect(_close_jf_keyboard)
+	jf_kb_hdr.add_child(close_jf_kb_btn)
+
+	var jf_presets := HBoxContainer.new()
+	jf_presets.add_theme_constant_override("separation", 8)
+	jf_kb_vbox.add_child(jf_presets)
+
+	for prefix in ["http://", "https://", "192.168.", ":8096", ".local"]:
+		var pb := Button.new()
+		pb.text = prefix
+		pb.focus_mode = Control.FOCUS_NONE
+		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pb.custom_minimum_size = Vector2(0, 40)
+		pb.pressed.connect(func():
+			if _jf_active_input:
+				_jf_active_input.grab_focus()
+				_jf_active_input.insert_text_at_caret(prefix)
+		)
+		jf_presets.add_child(pb)
+
+	var jf_rows := [
+		["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "_"],
+		["q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "/", ":"],
+		["a", "s", "d", "f", "g", "h", "j", "k", "l", ".", "@", "!"],
+		["SHIFT", "z", "x", "c", "v", "b", "n", "m", "#", "$", "⌫"]
+	]
+	for r in jf_rows:
+		var hbox := HBoxContainer.new()
+		hbox.add_theme_constant_override("separation", 6)
+		jf_kb_vbox.add_child(hbox)
+		for key_label in r:
+			var kb := Button.new()
+			kb.text = key_label
+			kb.focus_mode = Control.FOCUS_NONE
+			kb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			kb.custom_minimum_size = Vector2(0, 44)
+			if key_label == "SHIFT":
+				kb.toggle_mode = true
+				kb.toggled.connect(func(on: bool):
+					for lb in _jf_kb_letter_btns:
+						lb.text = lb.text.to_upper() if on else lb.text.to_lower()
+				)
+			elif key_label == "⌫":
+				kb.pressed.connect(func():
+					if _jf_active_input:
+						_delete_char_left_of_caret(_jf_active_input)
+				)
+			else:
+				if key_label.length() == 1 and key_label >= "a" and key_label <= "z":
+					_jf_kb_letter_btns.append(kb)
+				kb.pressed.connect(func():
+					if _jf_active_input:
+						_jf_active_input.grab_focus()
+						_jf_active_input.insert_text_at_caret(kb.text)
+				)
+			hbox.add_child(kb)
+
+	return page
+
+func _open_jf_keyboard(target: LineEdit, label_key: String) -> void:
+	_jf_active_input = target
+	_jf_kb_active_key = label_key
+	if _jf_kb_title_label:
+		_jf_kb_title_label.text = _tr("editing_fmt", [_tr(label_key).trim_suffix(":")])
+	if _jf_kb_panel:
+		_jf_kb_panel.visible = true
+
+func _close_jf_keyboard() -> void:
+	if _jf_kb_panel:
+		_jf_kb_panel.visible = false
+
+func _on_jellyfin_state_changed(connected: bool, status_text: String) -> void:
+	_jf_connected = connected
+	_jf_has_custom_status = true
+	if _jf_status_dot:
+		_jf_status_dot.color = Color(0.32, 0.92, 0.56, 1.0) if connected else Color(0.92, 0.55, 0.35, 1.0)
+	if _jf_status_label:
+		_jf_status_label.text = status_text
+		_jf_status_label.add_theme_color_override(
+			"font_color",
+			Color(0.55, 0.95, 0.72) if connected else Color(0.95, 0.72, 0.55)
+		)
+	if _jf_connect_btn:
+		_jf_connect_btn.text = _tr("jf_disconnect") if connected else _tr("jf_connect")
+
+func _on_jellyfin_activity(msg: String) -> void:
+	if _jf_activity_list == null:
+		return
+	if _jf_activity_empty and _jf_activity_empty.visible:
+		_jf_activity_empty.visible = false
+	var t := Time.get_time_dict_from_system()
+	var line := Label.new()
+	line.text = "[%02d:%02d:%02d]  %s" % [int(t["hour"]), int(t["minute"]), int(t["second"]), msg]
+	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	line.add_theme_font_size_override("font_size", 16)
+	line.add_theme_color_override("font_color", Color(0.84, 0.90, 0.98))
+	_jf_activity_list.add_child(line)
+	_jf_activity_list.move_child(line, 0)
+	while _jf_activity_list.get_child_count() > 25:
+		var last := _jf_activity_list.get_child(_jf_activity_list.get_child_count() - 1)
+		if last != _jf_activity_empty:
+			_jf_activity_list.remove_child(last)
+			last.queue_free()
+		else:
+			break
+
+func _on_jellyfin_cast_started() -> void:
+	if _webview_root and _webview_root.visible:
+		_close_webview()
+	_close_jf_keyboard()
+	_select_tab(0)
+
 func _open_url_keyboard() -> void:
 	_close_history_dropdown()
 	if _url_kb_panel:
@@ -2038,24 +2848,21 @@ func _refresh_history_ui() -> void:
 		row.add_child(play_btn)
 
 func _select_tab(index: int) -> void:
-	if _pages.size() > 1 and _pages[1].visible and index != 1:
+	if _pages.size() > 1 and _pages[1].visible and _net_active_sub == 0 and index != 1:
 		_record_current_smb_scroll(true)
 	_close_history_dropdown()
 	_close_url_keyboard()
 	_close_smb_keyboard()
+	_close_jf_keyboard()
 	_close_subtitle_picker()
+	_close_subtitle_color_picker()
 	for i in range(_pages.size()):
-		_pages[i].visible = (i == index)
-		_tab_bar_btns[i].button_pressed = (i == index)
-	if index == 1:
-		if not _smb_loaded_this_session and not _smb_last_server.is_empty() and controller:
-			_smb_server_input.text = _smb_last_server
-			_smb_user_input.text = _smb_last_user
-			_smb_pass_input.text = _smb_last_pass
-			_smb_connect(_smb_last_server, _smb_last_user, _smb_last_pass, _smb_last_share, _smb_last_path, true)
-		elif _smb_loaded_this_session:
-			var saved_scroll := int(_smb_scroll_positions.get(_current_smb_folder_key(), 0))
-			_schedule_smb_scroll_restore(saved_scroll)
+		var is_active := (i == index)
+		_pages[i].visible = is_active
+		_tab_bar_btns[i].button_pressed = is_active
+		_tab_bar_btns[i].z_index = 2 if is_active else 0
+	if index == 1 and _net_active_sub == 0:
+		_restore_smb_on_enter()
 
 func handle_stick_scroll(hover_pos: Vector2, hovering_ui: bool, scroll_delta_px: float) -> void:
 	if _webview_root and _webview_root.visible:
@@ -2072,13 +2879,15 @@ func handle_stick_scroll(hover_pos: Vector2, hovering_ui: bool, scroll_delta_px:
 	if _sub_picker_panel and _sub_picker_panel.visible and _sub_picker_scroll:
 		target = _sub_picker_scroll
 	elif hovering_ui:
-		for sc in [_smb_file_scroll, _smb_prev_scroll, _lib_scroll]:
+		for sc in [_smb_file_scroll, _smb_prev_scroll, _jf_activity_scroll, _lib_scroll]:
 			if sc and sc.is_visible_in_tree() and sc.get_global_rect().has_point(hover_pos):
 				target = sc
 				break
 	if target == null:
 		if _smb_file_scroll and _smb_file_scroll.is_visible_in_tree():
 			target = _smb_file_scroll
+		elif _jf_activity_scroll and _jf_activity_scroll.is_visible_in_tree():
+			target = _jf_activity_scroll
 		elif _lib_scroll and _lib_scroll.is_visible_in_tree():
 			target = _lib_scroll
 		elif _smb_prev_scroll and _smb_prev_scroll.is_visible_in_tree():
@@ -2372,6 +3181,19 @@ func _build_webview_overlay() -> void:
 			_close_web_keyboard()
 	)
 	bar_hbox.add_child(_web_kb_toggle_btn)
+
+	_web_curve_btn = Button.new()
+	_web_curve_btn.text = _tr("mode_flat")
+	_web_curve_btn.tooltip_text = "Flat / Curve"
+	_web_curve_btn.toggle_mode = true
+	_web_curve_btn.focus_mode = Control.FOCUS_NONE
+	_web_curve_btn.custom_minimum_size = Vector2(86, 50)
+	_web_curve_btn.toggled.connect(func(curved: bool):
+		_web_curve_btn.text = _tr("mode_curve") if curved else _tr("mode_flat")
+		if controller:
+			controller.set_webview_curved(curved)
+	)
+	bar_hbox.add_child(_web_curve_btn)
 
 	var close_web_btn := Button.new()
 	close_web_btn.text = "X"
@@ -2839,7 +3661,9 @@ func _open_webview() -> void:
 	_close_history_dropdown()
 	_close_url_keyboard()
 	_close_smb_keyboard()
+	_close_jf_keyboard()
 	_close_subtitle_picker()
+	_close_subtitle_color_picker()
 	_close_web_history_dropdown()
 	_close_web_keyboard()
 	if _main_panel_bg:
@@ -2933,6 +3757,11 @@ func _on_webview_url_changed(url: String) -> void:
 	if _web_url_input and not editing_addr:
 		_web_url_input.text = url
 
+func _on_webview_curved_changed(curved: bool) -> void:
+	if _web_curve_btn:
+		_web_curve_btn.set_pressed_no_signal(curved)
+		_web_curve_btn.text = _tr("mode_curve") if curved else _tr("mode_flat")
+
 func _on_webview_video_link_clicked(url: String) -> void:
 	var trimmed := url.strip_edges()
 	if trimmed.is_empty():
@@ -3023,8 +3852,18 @@ func _apply_language() -> void:
 		_smb_pass_input.placeholder_text = _tr("smb_optional")
 	if _smb_kb_title_label:
 		_smb_kb_title_label.text = _tr("editing_fmt", [_tr(_smb_kb_active_key).trim_suffix(":")])
+	if _jf_pass_input:
+		_jf_pass_input.placeholder_text = _tr("smb_optional")
+	if _jf_kb_title_label:
+		_jf_kb_title_label.text = _tr("editing_fmt", [_tr(_jf_kb_active_key).trim_suffix(":")])
+	if _jf_connect_btn:
+		_jf_connect_btn.text = _tr("jf_disconnect") if _jf_connected else _tr("jf_connect")
+	if not _jf_has_custom_status and _jf_status_label:
+		_jf_status_label.text = _tr("jf_status_disconnected")
 	if _web_kb_action_btn:
 		_web_kb_action_btn.text = _tr("web_go") if _web_kb_target == WebKbTarget.ADDRESS_BAR else _tr("web_enter")
+	if _web_curve_btn:
+		_web_curve_btn.text = _tr("mode_curve") if _web_curve_btn.button_pressed else _tr("mode_flat")
 
 	_on_settings_changed(_last_proj, _last_sub_mode, _last_stereo, _last_swap)
 	_refresh_battery_label()

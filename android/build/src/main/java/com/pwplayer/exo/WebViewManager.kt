@@ -488,6 +488,7 @@ class WebViewManager(
                         WindowManager.LayoutParams.MATCH_PARENT
                     )
                     webView?.requestLayout()
+                    webView?.invalidate()
                 }
 
                 val disp = virtualDisplay?.display
