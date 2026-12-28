@@ -35,6 +35,10 @@ var _joint_meshes: Array[MeshInstance3D] = []
 var _fb_hand_mesh_ready: bool = false
 var _controller_model_styled: bool = false
 var _controller_unshaded_shader: Shader = null
+var _fallback_ctrl_root: Node3D = null
+var _is_windows: bool = false
+var _diag_timer: float = 0.0
+var _diag_last_summary: String = ""
 
 var _was_pressed: bool = false
 var _was_any_pressed: bool = false
@@ -51,6 +55,7 @@ var _suppress_click_until_release: bool = false
 var _stick_seek_dir: int = 0
 var _stick_seek_repeat_timer: float = 0.0
 var webview_resize_enabled: bool = false
+var external_interaction_active: bool = false
 var _resizing_border: bool = false
 var _resize_edge: Vector2i = Vector2i.ZERO
 
@@ -84,8 +89,68 @@ func _ready() -> void:
 		if hand_mesh_node.has_signal("openxr_fb_hand_tracking_mesh_unavailable"):
 			hand_mesh_node.connect("openxr_fb_hand_tracking_mesh_unavailable", _on_fb_hand_mesh_unavailable)
 
+	_is_windows = (OS.get_name() == "Windows")
 	_create_pointer_visuals()
 	_create_hand_visuals()
+	if _is_windows:
+		_create_fallback_controller_mesh()
+
+func _create_fallback_controller_mesh() -> void:
+	# Minimalist unshaded PCVR controller wand shown on Windows OpenXR headsets
+	# (Pimax / SteamVR / Index / Vive / WMR) where Meta's OpenXRFbRenderModel isn't present.
+	# top_level = true so we can track grip_node when valid and fall back to aim_pose seamlessly.
+	_fallback_ctrl_root = Node3D.new()
+	_fallback_ctrl_root.name = "PCVRControllerFallback"
+	_fallback_ctrl_root.top_level = true
+	_fallback_ctrl_root.visible = false
+	var body_mat := StandardMaterial3D.new()
+	body_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	body_mat.albedo_color = Color(0.24, 0.29, 0.37, 1.0)
+	body_mat.render_priority = 15
+	var accent_mat := StandardMaterial3D.new()
+	accent_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	accent_mat.albedo_color = Color(0.35, 0.85, 1.0, 1.0)
+	accent_mat.render_priority = 15
+
+	var handle := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.017
+	cyl.bottom_radius = 0.014
+	cyl.height = 0.125
+	cyl.radial_segments = 16
+	handle.mesh = cyl
+	handle.material_override = body_mat
+	handle.position = Vector3(0.0, -0.025, 0.03)
+	handle.rotation_degrees = Vector3(68.0, 0.0, 0.0)
+	handle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_fallback_ctrl_root.add_child(handle)
+
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.024
+	torus.outer_radius = 0.032
+	torus.rings = 20
+	torus.ring_segments = 10
+	ring.mesh = torus
+	ring.material_override = accent_mat
+	ring.position = Vector3(0.0, 0.012, -0.035)
+	ring.rotation_degrees = Vector3(25.0, 0.0, 0.0)
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_fallback_ctrl_root.add_child(ring)
+
+	var tip := MeshInstance3D.new()
+	var tip_sphere := SphereMesh.new()
+	tip_sphere.radius = 0.008
+	tip_sphere.height = 0.016
+	tip_sphere.radial_segments = 10
+	tip_sphere.rings = 6
+	tip.mesh = tip_sphere
+	tip.material_override = accent_mat
+	tip.position = Vector3(0.0, 0.012, -0.066)
+	tip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_fallback_ctrl_root.add_child(tip)
+
+	add_child(_fallback_ctrl_root)
 
 func _on_controller_model_loaded() -> void:
 	_style_controller_render_model()
@@ -123,6 +188,8 @@ func _style_controller_render_model() -> void:
 		return
 	_apply_unshaded_recursive(root_model)
 	_controller_model_styled = true
+	if _fallback_ctrl_root:
+		_fallback_ctrl_root.visible = false
 
 func _apply_unshaded_recursive(node: Node) -> void:
 	if node is MeshInstance3D:
@@ -251,20 +318,55 @@ func _is_optical_hand_active(tracker: XRHandTracker) -> bool:
 	var src := tracker.hand_tracking_source
 	if src == XRHandTracker.HAND_TRACKING_SOURCE_CONTROLLER or src == XRHandTracker.HAND_TRACKING_SOURCE_NOT_TRACKED:
 		return false
+	if _is_windows:
+		# PCVR OpenXR runtimes (SteamVR / Pimax) may expose controller-synthesized hand skeletons
+		# with HAND_TRACKING_SOURCE_UNKNOWN; require explicit unobstructed optical source + valid palm/index joints.
+		if src != XRHandTracker.HAND_TRACKING_SOURCE_UNOBSTRUCTED:
+			return false
+		var palm_valid := (tracker.get_hand_joint_flags(XRHandTracker.HAND_JOINT_PALM) & XRHandTracker.HAND_JOINT_FLAG_POSITION_VALID) != 0
+		var idx_valid := (tracker.get_hand_joint_flags(XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP) & XRHandTracker.HAND_JOINT_FLAG_POSITION_VALID) != 0
+		if not (palm_valid or idx_valid):
+			return false
 	return true
 
+func _get_tracker_best_pose_world(tracker: XRPositionalTracker, pose_order: Array[StringName]) -> Dictionary:
+	if tracker == null:
+		return { "valid": false, "xform": Transform3D.IDENTITY }
+	var origin_node := get_tree().get_first_node_in_group("xr_origin") as Node3D
+	var origin_xf := origin_node.global_transform if origin_node else Transform3D.IDENTITY
+	for pname: StringName in pose_order:
+		var p := tracker.get_pose(pname)
+		if p != null and p.has_tracking_data:
+			return { "valid": true, "xform": origin_xf * p.get_adjusted_transform() }
+	return { "valid": false, "xform": Transform3D.IDENTITY }
+
 func _is_physical_controller_active() -> bool:
-	if _controller == null or not _controller.get_is_active() or not _controller.get_has_tracking_data():
+	if _controller == null:
 		return false
-	# When Quest 3 is in hand-tracking mode, Meta's hand_tracking_aim / hand_interaction_ext
-	# keeps XRController3D active even after a bare hand moves out of camera view.
 	var ctrl_tracker := XRServer.get_tracker(_controller.tracker) as XRPositionalTracker
 	if ctrl_tracker != null:
 		var prof := ctrl_tracker.profile.to_lower()
 		if "hand" in prof:
 			return false
-	# A real physical Touch controller must have an actively tracked grip pose away from uninitialized origin.
 	var grip_node := controller_mesh as XRNode3D
+
+	if _is_windows:
+		# On Windows PCVR runtimes (Pimax / SteamVR / WMR / Quest Link), accept the controller if
+		# aim, grip, or default pose has tracking data — without requiring Quest-specific grip confidence.
+		if _controller.get_is_active() and _controller.get_has_tracking_data():
+			return true
+		if grip_node != null and grip_node.get_is_active() and grip_node.get_has_tracking_data():
+			return true
+		if ctrl_tracker != null:
+			var best := _get_tracker_best_pose_world(ctrl_tracker, [&"aim", &"grip", &"default"])
+			if bool(best["valid"]):
+				return true
+		return false
+
+	# Quest 3 / Android strict physical-controller check: Meta's hand_tracking_aim / hand_interaction_ext
+	# keeps XRController3D active even after a bare hand moves out of camera view.
+	if not _controller.get_is_active() or not _controller.get_has_tracking_data():
+		return false
 	if grip_node != null:
 		if not grip_node.get_is_active() or not grip_node.get_has_tracking_data():
 			return false
@@ -282,6 +384,35 @@ func _is_physical_controller_active() -> bool:
 		return false
 	return true
 
+func _maybe_log_windows_xr_diag(delta: float, hand_active: bool, controller_active: bool) -> void:
+	if not _is_windows or is_left:
+		return
+	_diag_timer += delta
+	if _diag_timer < 1.5:
+		return
+	_diag_timer = 0.0
+	var parts: PackedStringArray = []
+	for tname in XRServer.get_trackers(XRServer.TRACKER_ANY):
+		var tr := XRServer.get_tracker(tname)
+		if tr is XRPositionalTracker:
+			var pt := tr as XRPositionalTracker
+			var p_aim := pt.get_pose(&"aim")
+			var p_grip := pt.get_pose(&"grip")
+			var p_def := pt.get_pose(&"default")
+			parts.append("%s[prof=%s aim=%s grip=%s def=%s]" % [
+				str(tname), pt.profile,
+				str(p_aim != null and p_aim.has_tracking_data),
+				str(p_grip != null and p_grip.has_tracking_data),
+				str(p_def != null and p_def.has_tracking_data),
+			])
+		elif tr is XRHandTracker:
+			var ht := tr as XRHandTracker
+			parts.append("%s[hand=%s src=%d]" % [str(tname), str(ht.has_tracking_data), int(ht.hand_tracking_source)])
+	var summary := "XRDiag hand=%s ctrl=%s | %s" % [str(hand_active), str(controller_active), ", ".join(parts)]
+	if summary != _diag_last_summary:
+		_diag_last_summary = summary
+		print(summary)
+
 func _process(delta: float) -> void:
 	var origin := Vector3.ZERO
 	var forward := Vector3.FORWARD
@@ -296,12 +427,15 @@ func _process(delta: float) -> void:
 	_hand_tracker = _get_hand_tracker()
 	var hand_active := _is_optical_hand_active(_hand_tracker)
 	var controller_active := (not hand_active) and _is_physical_controller_active()
+	_maybe_log_windows_xr_diag(delta, hand_active, controller_active)
 
 	if hand_active:
 		_using_hand = true
 		active = true
 		if controller_mesh:
 			controller_mesh.visible = false
+		if _fallback_ctrl_root:
+			_fallback_ctrl_root.visible = false
 		if hand_tracker_node:
 			hand_tracker_node.visible = true
 		if not _fb_hand_mesh_ready and hand_mesh_node and hand_mesh_node.has_method("get_mesh_instance"):
@@ -370,8 +504,25 @@ func _process(delta: float) -> void:
 			hand_tracker_node.visible = false
 		_hand_joints_root.visible = false
 		active = true
-		origin = _controller.global_position
-		forward = -_controller.global_transform.basis.z.normalized()
+		var aim_xf := _controller.global_transform
+		var grip_node := controller_mesh as XRNode3D
+		if _is_windows:
+			if not (_controller.get_is_active() and _controller.get_has_tracking_data()):
+				if grip_node != null and grip_node.get_is_active() and grip_node.get_has_tracking_data():
+					aim_xf = grip_node.global_transform
+				else:
+					var pt := XRServer.get_tracker(_controller.tracker) as XRPositionalTracker
+					var best_aim := _get_tracker_best_pose_world(pt, [&"aim", &"default", &"grip"])
+					if bool(best_aim["valid"]):
+						aim_xf = best_aim["xform"]
+			if _fallback_ctrl_root:
+				_fallback_ctrl_root.visible = not _controller_model_styled
+				if grip_node != null and grip_node.get_is_active() and grip_node.get_has_tracking_data() and grip_node.position.length_squared() >= 0.0001:
+					_fallback_ctrl_root.global_transform = grip_node.global_transform
+				else:
+					_fallback_ctrl_root.global_transform = aim_xf
+		origin = aim_xf.origin
+		forward = -aim_xf.basis.z.normalized()
 		pressed = _controller.get_float("trigger") > 0.65 or _controller.is_button_pressed("trigger_click") or _controller.is_button_pressed("select_button")
 		gripping = _controller.get_float("grip") > 0.65 or _controller.is_button_pressed("grip_click") or _controller.is_button_pressed("squeeze")
 	else:
@@ -382,6 +533,8 @@ func _process(delta: float) -> void:
 		_has_smooth_pose = false
 		if controller_mesh:
 			controller_mesh.visible = false
+		if _fallback_ctrl_root:
+			_fallback_ctrl_root.visible = false
 		if hand_tracker_node:
 			hand_tracker_node.visible = false
 		_hand_joints_root.visible = false
@@ -401,6 +554,16 @@ func _process(delta: float) -> void:
 
 	if not active:
 		_hand_pinching = false
+		return
+
+	if external_interaction_active:
+		_hand_pinching = false
+		_ray_mesh.visible = false
+		_dot_mesh.visible = false
+		if _was_pressed:
+			_send_mouse_button(_last_uv, false)
+			_was_pressed = false
+		_was_any_pressed = pressed
 		return
 
 	_hand_pinching = _using_hand and pressed

@@ -13,3 +13,4 @@
 *.TMP
 *.tmp
 docs/**/*.import
+/addons/pw_win_player/bin/libmpv-2.dll

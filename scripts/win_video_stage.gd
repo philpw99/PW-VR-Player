@@ -1,0 +1,328 @@
+extends Node3D
+class_name WinVideoStage
+
+## Windows OpenXR 3D video projection stage (Flat, Curve, VR180 EquiRect/Fisheye, VR360 EquiRect)
+## using a single unshaded multiview stereo (VIEW_INDEX) ShaderMaterial backed by libmpv frames.
+
+var _mat: ShaderMaterial
+var _tex: ImageTexture
+var _tex_rd: Texture2DRD
+var _rd: RenderingDevice = null
+var _rd_tex_rid: RID = RID()
+var _quad_mesh_inst: MeshInstance3D
+var _quad_mesh: QuadMesh
+var _cyl_mesh_inst: MeshInstance3D
+var _vr180_mesh_inst: MeshInstance3D
+var _vr360_mesh_inst: MeshInstance3D
+
+var _last_cyl_radius: float = -1.0
+var _last_cyl_angle: float = -1.0
+var _last_cyl_aspect: float = -1.0
+var _tex_w: int = 0
+var _tex_h: int = 0
+
+func _ready() -> void:
+	_rd = RenderingServer.get_rendering_device()
+	_build_shader_material()
+	_build_meshes()
+	hide_all()
+
+func _exit_tree() -> void:
+	_free_rd_texture()
+
+func _free_rd_texture() -> void:
+	if _tex_rd != null:
+		_tex_rd.texture_rd_rid = RID()
+	if _rd != null and _rd_tex_rid.is_valid():
+		_rd.free_rid(_rd_tex_rid)
+		_rd_tex_rid = RID()
+
+func _build_shader_material() -> void:
+	var sh := Shader.new()
+	sh.code = """shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_opaque;
+
+uniform sampler2D video_tex : source_color, filter_linear, repeat_disable;
+uniform int stereo_mode = 0;
+uniform bool swap_eyes = false;
+uniform bool fisheye_mode = false;
+uniform bool bgra_swizzle = false;
+
+void fragment() {
+	vec2 uv = UV;
+	bool out_of_bounds = false;
+	if (fisheye_mode) {
+		float lon = (uv.x - 0.5) * 3.14159265;
+		float lat = (0.5 - uv.y) * 3.14159265;
+		float cos_lat = cos(lat);
+		float x = cos_lat * sin(lon);
+		float y = sin(lat);
+		float z = cos_lat * cos(lon);
+		float theta = acos(clamp(z, -1.0, 1.0));
+		float r = theta / 1.57079633;
+		if (r > 1.0) {
+			out_of_bounds = true;
+		} else {
+			float phi = atan(y, x);
+			uv = vec2(0.5 + 0.5 * r * cos(phi), 0.5 - 0.5 * r * sin(phi));
+		}
+	}
+	int eye = VIEW_INDEX;
+	if (swap_eyes) {
+		eye = 1 - eye;
+	}
+	if (stereo_mode == 1) {
+		uv.x = uv.x * 0.5 + (eye == 1 ? 0.5 : 0.0);
+	} else if (stereo_mode == 2) {
+		uv.y = uv.y * 0.5 + (eye == 1 ? 0.5 : 0.0);
+	}
+	vec3 col = texture(video_tex, clamp(uv, vec2(0.0), vec2(1.0))).rgb;
+	if (bgra_swizzle) {
+		col = col.bgr;
+	}
+	ALBEDO = out_of_bounds ? vec3(0.0) : col;
+}
+"""
+	_mat = ShaderMaterial.new()
+	_mat.shader = sh
+	var blank := Image.create(2, 2, false, Image.FORMAT_RGBA8)
+	blank.fill(Color(0.0, 0.0, 0.0, 1.0))
+	_tex = ImageTexture.create_from_image(blank)
+	_mat.set_shader_parameter("video_tex", _tex)
+	_mat.set_shader_parameter("bgra_swizzle", false)
+
+func _build_meshes() -> void:
+	_quad_mesh = QuadMesh.new()
+	_quad_mesh.size = Vector2(3.6, 2.025)
+	_quad_mesh_inst = MeshInstance3D.new()
+	_quad_mesh_inst.name = "WinFlatQuad"
+	_quad_mesh_inst.mesh = _quad_mesh
+	_quad_mesh_inst.material_override = _mat
+	_quad_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_quad_mesh_inst)
+
+	_cyl_mesh_inst = MeshInstance3D.new()
+	_cyl_mesh_inst.name = "WinCurveCylinder"
+	_cyl_mesh_inst.material_override = _mat
+	_cyl_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_cyl_mesh_inst)
+
+	_vr180_mesh_inst = MeshInstance3D.new()
+	_vr180_mesh_inst.name = "WinVR180Dome"
+	_vr180_mesh_inst.mesh = _build_equirect_sphere_mesh(12.0, PI, 64, 48)
+	_vr180_mesh_inst.material_override = _mat
+	_vr180_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_vr180_mesh_inst)
+
+	_vr360_mesh_inst = MeshInstance3D.new()
+	_vr360_mesh_inst.name = "WinVR360Dome"
+	_vr360_mesh_inst.mesh = _build_equirect_sphere_mesh(12.0, TAU, 96, 48)
+	_vr360_mesh_inst.material_override = _mat
+	_vr360_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_vr360_mesh_inst)
+
+func _build_cylinder_mesh(radius: float, central_angle: float, aspect: float, segs: int = 48) -> ArrayMesh:
+	var arc_w := radius * central_angle
+	var h := arc_w / maxf(0.1, aspect)
+	var half_h := h * 0.5
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var indices := PackedInt32Array()
+	verts.resize((segs + 1) * 2)
+	uvs.resize((segs + 1) * 2)
+	indices.resize(segs * 6)
+
+	for i in range(segs + 1):
+		var u := float(i) / float(segs)
+		var theta := (u - 0.5) * central_angle
+		var px := radius * sin(theta)
+		var pz := -radius * cos(theta)
+		var base := i * 2
+		verts[base] = Vector3(px, half_h, pz)
+		uvs[base] = Vector2(u, 0.0)
+		verts[base + 1] = Vector3(px, -half_h, pz)
+		uvs[base + 1] = Vector2(u, 1.0)
+
+	var idx := 0
+	for i in range(segs):
+		var tl := i * 2
+		var bl := tl + 1
+		var tr := tl + 2
+		var br := tl + 3
+		indices[idx] = tl
+		indices[idx + 1] = tr
+		indices[idx + 2] = br
+		indices[idx + 3] = tl
+		indices[idx + 4] = br
+		indices[idx + 5] = bl
+		idx += 6
+
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+func _build_equirect_sphere_mesh(radius: float, horiz_angle: float, lon_segs: int, lat_segs: int) -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var indices := PackedInt32Array()
+	var cols := lon_segs + 1
+	var rows := lat_segs + 1
+	verts.resize(cols * rows)
+	uvs.resize(cols * rows)
+	indices.resize(lon_segs * lat_segs * 6)
+
+	for j in range(rows):
+		var v := float(j) / float(lat_segs)
+		var lat := (0.5 - v) * PI # +PI/2 at top (v=0), -PI/2 at bottom (v=1)
+		var cl := cos(lat)
+		var sl := sin(lat)
+		for i in range(cols):
+			var u := float(i) / float(lon_segs)
+			var lon := (u - 0.5) * horiz_angle # 0 at center (-Z), -angle/2 left (-X), +angle/2 right (+X)
+			var idx_v := j * cols + i
+			verts[idx_v] = Vector3(radius * cl * sin(lon), radius * sl, -radius * cl * cos(lon))
+			uvs[idx_v] = Vector2(u, v)
+
+	var idx := 0
+	for j in range(lat_segs):
+		for i in range(lon_segs):
+			var tl := j * cols + i
+			var tr := tl + 1
+			var bl := tl + cols
+			var br := bl + 1
+			indices[idx] = tl
+			indices[idx + 1] = tr
+			indices[idx + 2] = br
+			indices[idx + 3] = tl
+			indices[idx + 4] = br
+			indices[idx + 5] = bl
+			idx += 6
+
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+func _ensure_rd_texture(w: int, h: int) -> bool:
+	if _rd == null:
+		return false
+	if _rd_tex_rid.is_valid() and w == _tex_w and h == _tex_h:
+		return true
+	_free_rd_texture()
+	var fmt := RDTextureFormat.new()
+	fmt.width = w
+	fmt.height = h
+	fmt.format = RenderingDevice.DATA_FORMAT_B8G8R8A8_SRGB
+	fmt.texture_type = RenderingDevice.TEXTURE_TYPE_2D
+	fmt.mipmaps = 1
+	fmt.array_layers = 1
+	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_UPDATE_BIT
+	var view := RDTextureView.new()
+	_rd_tex_rid = _rd.texture_create(fmt, view)
+	if not _rd_tex_rid.is_valid():
+		return false
+	if _tex_rd == null:
+		_tex_rd = Texture2DRD.new()
+	_tex_rd.texture_rd_rid = _rd_tex_rid
+	_tex_w = w
+	_tex_h = h
+	if _mat:
+		_mat.set_shader_parameter("video_tex", _tex_rd)
+		_mat.set_shader_parameter("bgra_swizzle", false)
+	return true
+
+func update_from_player(win_player: Object, w: int, h: int) -> void:
+	if win_player == null or w <= 0 or h <= 0:
+		return
+	if _rd != null and _ensure_rd_texture(w, h):
+		if bool(win_player.call("upload_frame_to_rd", _rd, _rd_tex_rid)):
+			return
+	var bgra: PackedByteArray = win_player.call("get_frame_rgba")
+	update_frame(w, h, bgra)
+
+func update_frame(w: int, h: int, bgra_bytes: PackedByteArray) -> void:
+	if w <= 0 or h <= 0 or bgra_bytes.size() != w * h * 4:
+		return
+	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, bgra_bytes)
+	if w != _tex_w or h != _tex_h or _tex == null or _rd_tex_rid.is_valid():
+		_free_rd_texture()
+		_tex_w = w
+		_tex_h = h
+		_tex = ImageTexture.create_from_image(img)
+		if _mat:
+			_mat.set_shader_parameter("video_tex", _tex)
+			_mat.set_shader_parameter("bgra_swizzle", true)
+	else:
+		_tex.update(img)
+
+func clear_frame() -> void:
+	_free_rd_texture()
+	_tex_w = 0
+	_tex_h = 0
+	var blank := Image.create(2, 2, false, Image.FORMAT_RGBA8)
+	blank.fill(Color(0.0, 0.0, 0.0, 1.0))
+	_tex = ImageTexture.create_from_image(blank)
+	if _mat:
+		_mat.set_shader_parameter("video_tex", _tex)
+		_mat.set_shader_parameter("bgra_swizzle", false)
+	hide_all()
+
+func hide_all() -> void:
+	for n in [_quad_mesh_inst, _cyl_mesh_inst, _vr180_mesh_inst, _vr360_mesh_inst]:
+		if n:
+			n.visible = false
+
+func configure(
+	has_video: bool,
+	projection_mode: int,
+	flat_sub_mode: int,
+	vr180_sub_mode: int,
+	stereo_mode: int,
+	swap_eyes: bool,
+	quad_size: Vector2,
+	screen_distance: float,
+	cyl_radius: float,
+	cyl_angle: float,
+	aspect: float
+) -> void:
+	if _mat:
+		_mat.set_shader_parameter("stereo_mode", stereo_mode)
+		_mat.set_shader_parameter("swap_eyes", swap_eyes)
+		_mat.set_shader_parameter("fisheye_mode", projection_mode == 1 and vr180_sub_mode == 1)
+
+	if not has_video:
+		hide_all()
+		return
+
+	var show_quad := (projection_mode == 0 and flat_sub_mode == 0)
+	var show_cyl := (projection_mode == 0 and flat_sub_mode == 1)
+	var show_180 := (projection_mode == 1)
+	var show_360 := (projection_mode == 2)
+
+	if _quad_mesh_inst:
+		_quad_mesh.size = quad_size
+		_quad_mesh_inst.position = Vector3(0.0, 0.25, -screen_distance)
+		_quad_mesh_inst.visible = show_quad
+
+	if _cyl_mesh_inst:
+		if absf(cyl_radius - _last_cyl_radius) > 0.002 or absf(cyl_angle - _last_cyl_angle) > 0.002 or absf(aspect - _last_cyl_aspect) > 0.002:
+			_last_cyl_radius = cyl_radius
+			_last_cyl_angle = cyl_angle
+			_last_cyl_aspect = aspect
+			_cyl_mesh_inst.mesh = _build_cylinder_mesh(cyl_radius, cyl_angle, aspect, 48)
+		_cyl_mesh_inst.position = Vector3(0.0, 0.25, 0.0)
+		_cyl_mesh_inst.visible = show_cyl
+
+	if _vr180_mesh_inst:
+		_vr180_mesh_inst.visible = show_180
+	if _vr360_mesh_inst:
+		_vr360_mesh_inst.visible = show_360

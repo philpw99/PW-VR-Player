@@ -1,0 +1,27 @@
+PW VR Player - Changelog
+========================
+
+v1.2.0 (2026-12-28)
+-------------------
+Windows OpenXR (PCVR) Port:
+- Added standalone Windows OpenXR build (Pimax, SteamVR, Valve Index, HTC Vive, WMR, Quest Link) backed by a native libmpv GDExtension (PWWinPlayer) with zero-copy NVDEC/D3D11VA hardware decoding, double-buffered async OpenGL PBO readback, and direct Vulkan Texture2DRD upload for smooth real-time 8K 60fps playback.
+- Added unshaded multiview stereo video stage (Flat Full/Half, Curve, VR180 EquiRect/Fisheye, VR360 EquiRect, Mono/SBS/Top-Bottom, Swap Eyes) with DTS/TrueHD/AC-3/AAC/Opus audio and embedded/external subtitle support.
+- Added OpenXR interaction profiles for Oculus Touch, Valve Index, HTC Vive, Windows Mixed Reality, and KHR Simple Controller, plus an unshaded fallback PCVR controller mesh and fixed pose tracking on PCVR runtimes.
+- Added Windows Local Files two-column browser with Drive List on the left, browsable Folder & File list with "Up" navigation on the right, and persistent per-folder scroll position memory.
+- Moved Windows SMB & local folder browsing onto background worker threads with a fast 2.5s port-445 timeout so unreachable shares never freeze VR rendering.
+- Fixed upside-down video orientation on Windows OpenXR and excluded Windows-only GDExtension files from the Android APK preset for warning-free Quest 3 builds.
+
+Quest 3 Hand-Tracking Quick Playback Menu:
+- Added a compact 3-row quick playback control menu triggered by left-hand pinch and operated directly with your right index fingertip:
+  * Row 1: Live time readout and tactile poke/scrub time seeking bar.
+  * Row 2: Previous video, Backward (-10s), Play/Pause, Forward (+30s), Next video (Previous/Next cycle videos in the same folder across SMB, Quest local storage, and Windows local folders).
+  * Row 3: Passthrough toggle, Center (recenters video & UI to gaze), and Show UI (dismisses quick menu and opens the main UI).
+
+Cross-Platform Playback & UI Improvements (Recent 3 Days):
+- Locked grip-button video dragging to vertical-only adjustment (both Quest 3 and Windows).
+- Merged SMB and Jellyfin WebSocket Cast + playback progress sync as sub-panels inside the Network tab.
+- Added Flat / Curve toggle for the Quest 3 WebView surface.
+- Redesigned navigation tabs as connected folder-style panels and reorganized the Player tab (always-visible Sound Track row, Speed next to Loop, icons on Mono/SBS/Top-Bottom, compact Size/Distance sliders, and 7-color subtitle text color picker).
+- Fixed 2:1 aspect ratio for PGS bitmap subtitles in SBS mode and fixed pointer ray & dot visibility over UI panels.
+- Fixed phantom controller appearing in Quest 3 hand-tracking mode when a bare hand moves out of camera view.
+- Updated branding to "PW VR Player" with custom visor app icon and launcher assets.

@@ -14,8 +14,10 @@ signal video_info_updated(title: String, width: int, height: int)
 signal codec_info_updated(video_codec: String, audio_codec: String)
 signal video_closed
 signal state_updated(state: String, is_playing: bool)
+signal timeline_updated(pos_ms: int, dur_ms: int, is_playing: bool)
 signal status_message(msg: String)
 signal media_list_received(items: Array)
+signal local_dir_list_received(result: Dictionary)
 signal smb_list_received(result: Dictionary)
 signal smb_sub_list_received(result: Dictionary)
 signal subtitle_status_changed(enabled: bool, loaded_name: String)
@@ -120,6 +122,8 @@ const SUBTITLE_COLOR_ORDER := ["white", "yellow", "green", "orange", "cyan", "ma
 const SubtitleParserScript := preload("res://scripts/subtitle_parser.gd")
 const I18nScript := preload("res://scripts/i18n.gd")
 const JellyfinClientScript := preload("res://scripts/jellyfin_client.gd")
+const WinVideoStageScript := preload("res://scripts/win_video_stage.gd")
+const WinMediaBridgeScript := preload("res://scripts/win_media_bridge.gd")
 
 var language: String = "en"
 
@@ -143,6 +147,8 @@ var _last_smb_dir: String = ""
 var _last_local_uri: String = ""
 var _last_local_file_path: String = ""
 var _last_local_folder: String = ""
+var _folder_playlist: Array[Dictionary] = []
+var _folder_playlist_index: int = -1
 
 # VR 3D Subtitle state (text Label3D + PGS/VobSub bitmap Sprite3D)
 var _subtitle_label: Label3D = null
@@ -174,6 +180,26 @@ var _jf_progress_timer: float = 0.0
 var _jf_last_pos_ms: int = 0
 var _loading_jellyfin_item: bool = false
 
+# Windows OpenXR native libmpv backend (used when running on Windows instead of Android ExoPlayer)
+var _win_player: Object = null
+var _win_stage: WinVideoStageScript = null
+var _win_last_frame_seq: int = 0
+var _win_last_state: String = "idle"
+var _win_last_playing: bool = false
+var _win_last_w: int = 0
+var _win_last_h: int = 0
+var _win_last_vcodec: String = ""
+var _win_last_acodec: String = ""
+var _win_last_atracks_json: String = "[]"
+var _win_last_stracks_json: String = "[]"
+var _win_last_sub_text: String = ""
+var _win_smb_req_id: int = 0
+var _win_sub_req_id: int = 0
+var _win_local_dir_req_id: int = 0
+var _win_local_scan_busy: bool = false
+var _win_bg_tasks: Array[int] = []
+var _win_cancel_flag: Array = [false]
+
 func _ready() -> void:
 	_load_view_settings()
 	var init_web_surf := _compute_webview_surface_size(_webview_size)
@@ -190,6 +216,7 @@ func _ready() -> void:
 	_init_subtitle_label()
 	_init_jellyfin()
 	_init_exo_plugin()
+	_init_win_player()
 	_apply_projection_visibility()
 	_apply_screen_transform()
 	_apply_environment(true)
@@ -397,21 +424,167 @@ func _init_exo_plugin() -> void:
 	else:
 		print("PWExoPlayer singleton not available (non-Android environment)")
 
+func _init_win_player() -> void:
+	if _exo_plugin != null or OS.get_name() != "Windows":
+		return
+	if ClassDB.class_exists(&"PWWinPlayer"):
+		_win_player = ClassDB.instantiate(&"PWWinPlayer")
+		if _win_player != null:
+			_win_stage = WinVideoStageScript.new()
+			_win_stage.name = "WindowsVideoStage"
+			if video_stage:
+				video_stage.add_child(_win_stage)
+			else:
+				add_child(_win_stage)
+			# Hide Android-only OpenXR composition layers on Windows so only WinVideoStage renders video.
+			for layer in [quad_left, quad_right, cyl_left, cyl_right, eq_left, eq_right, webview_quad, webview_cylinder]:
+				if layer:
+					layer.visible = false
+			print("PWWinPlayer native Windows libmpv backend ready")
+			status_message.emit("Windows OpenXR + libmpv ready — pick a local, SMB, stream, or Jellyfin video")
+
+func _get_active_position_ms() -> int:
+	if _exo_plugin != null:
+		return int(_exo_plugin.getPositionMs())
+	if _win_player != null:
+		return int(_win_player.call("get_position_ms"))
+	return _jf_last_pos_ms
+
+func _get_active_duration_ms() -> int:
+	if _exo_plugin != null:
+		return int(_exo_plugin.getDurationMs())
+	if _win_player != null:
+		return int(_win_player.call("get_duration_ms"))
+	return 0
+
+func _get_active_is_playing() -> bool:
+	if _exo_plugin != null:
+		return bool(_exo_plugin.isPlaying())
+	if _win_player != null:
+		return bool(_win_player.call("is_playing"))
+	return false
+
+func _poll_win_player() -> void:
+	if _win_player == null:
+		return
+	var err_msg: String = _win_player.call("pop_error")
+	if not err_msg.is_empty():
+		_on_player_error(err_msg)
+
+	if _win_stage != null:
+		var seq: int = int(_win_player.call("get_frame_seq"))
+		if seq != _win_last_frame_seq:
+			_win_last_frame_seq = seq
+			var fw: int = int(_win_player.call("get_frame_width"))
+			var fh: int = int(_win_player.call("get_frame_height"))
+			if fw > 0 and fh > 0:
+				_win_stage.update_from_player(_win_player, fw, fh)
+
+	var vw: int = int(_win_player.call("get_video_width"))
+	var vh: int = int(_win_player.call("get_video_height"))
+	if vw != _win_last_w or vh != _win_last_h:
+		_win_last_w = vw
+		_win_last_h = vh
+		_on_video_size_changed(vw, vh)
+
+	var vc: String = _win_player.call("get_video_codec")
+	var ac: String = _win_player.call("get_audio_codec")
+	if vc != _win_last_vcodec or ac != _win_last_acodec:
+		_win_last_vcodec = vc
+		_win_last_acodec = ac
+		_on_codec_info_changed(vc, ac)
+
+	var st: String = _win_player.call("get_playback_state")
+	if st != _win_last_state:
+		_win_last_state = st
+		_on_playback_state_changed(st)
+
+	var playing_now: bool = bool(_win_player.call("is_playing"))
+	if playing_now != _win_last_playing:
+		_win_last_playing = playing_now
+		_on_is_playing_changed(playing_now)
+
+	var ajson: String = _win_player.call("get_audio_tracks_json")
+	if ajson != _win_last_atracks_json:
+		_win_last_atracks_json = ajson
+		_on_audio_tracks_changed(ajson)
+
+	var sjson: String = _win_player.call("get_sub_tracks_json")
+	if sjson != _win_last_stracks_json:
+		_win_last_stracks_json = sjson
+		_on_embedded_sub_tracks_changed(sjson)
+
+	var stxt: String = _win_player.call("get_sub_text")
+	if stxt != _win_last_sub_text:
+		_win_last_sub_text = stxt
+		_on_embedded_cue_changed(stxt)
+
+func _win_run_bg(task: Callable) -> void:
+	for i in range(_win_bg_tasks.size() - 1, -1, -1):
+		var tid := _win_bg_tasks[i]
+		if WorkerThreadPool.is_task_completed(tid):
+			WorkerThreadPool.wait_for_task_completion(tid)
+			_win_bg_tasks.remove_at(i)
+	var new_tid := WorkerThreadPool.add_task(task)
+	_win_bg_tasks.append(new_tid)
+
+func _exit_tree() -> void:
+	_win_cancel_flag[0] = true
+	for tid in _win_bg_tasks:
+		WorkerThreadPool.wait_for_task_completion(tid)
+	_win_bg_tasks.clear()
+
+func _try_auto_load_win_subtitle(video_path: String) -> void:
+	if video_path.begins_with("\\\\"):
+		_win_sub_req_id += 1
+		var req_id := _win_sub_req_id
+		_win_run_bg(func():
+			var match_sub := WinMediaBridgeScript.find_matching_subtitle(video_path, _win_cancel_flag)
+			if match_sub.is_empty() or bool(_win_cancel_flag[0]):
+				return
+			var res := WinMediaBridgeScript.read_text_file(str(match_sub["path"]))
+			if bool(res.get("ok", false)) and not bool(_win_cancel_flag[0]):
+				call_deferred("_on_win_auto_sub_loaded", req_id, str(match_sub["name"]), str(res["content"]))
+		)
+		return
+	var match_sub := WinMediaBridgeScript.find_matching_subtitle(video_path)
+	if match_sub.is_empty():
+		return
+	var res := WinMediaBridgeScript.read_text_file(str(match_sub["path"]))
+	if bool(res.get("ok", false)):
+		_on_smb_sub_loaded(str(match_sub["name"]), str(res["content"]), "")
+
+func _on_win_auto_sub_loaded(req_id: int, sub_name: String, content: String) -> void:
+	if req_id != _win_sub_req_id or not _has_video_loaded:
+		return
+	_on_smb_sub_loaded(sub_name, content, "")
+
 func _process(delta: float) -> void:
 	if _exo_plugin != null and not _surfaces_bound:
 		_bind_active_surfaces(false)
 	if _exo_plugin != null and _webview_open:
 		_bind_webview_surface(false)
+	if _win_player != null:
+		_poll_win_player()
 
-	if _exo_plugin != null:
+	if _exo_plugin != null or _win_player != null:
 		_sub_poll_timer += delta
 		if _sub_poll_timer >= 0.08:
 			_sub_poll_timer = 0.0
 			_update_subtitle_display()
 
+		_poll_timer += delta
+		if _poll_timer >= 0.25:
+			_poll_timer = 0.0
+			var pos_ms := _get_active_position_ms()
+			var dur_ms := _get_active_duration_ms()
+			var playing := _get_active_is_playing()
+			if vr_ui and vr_ui.has_method("update_timeline"):
+				vr_ui.update_timeline(pos_ms, dur_ms, playing)
+			timeline_updated.emit(pos_ms, dur_ms, playing)
+
 	if not _jf_item_id.is_empty() and _jellyfin != null:
-		if _exo_plugin != null:
-			_jf_last_pos_ms = int(_exo_plugin.getPositionMs())
+		_jf_last_pos_ms = _get_active_position_ms()
 		_jf_progress_timer += delta
 		if _jf_progress_timer >= 10.0:
 			_jf_progress_timer = 0.0
@@ -419,15 +592,6 @@ func _process(delta: float) -> void:
 				_jf_item_id, _jf_media_source_id, _jf_play_session_id,
 				_jf_last_pos_ms, not is_playing, "TimeUpdate"
 			)
-
-		_poll_timer += delta
-		if _poll_timer >= 0.25:
-			_poll_timer = 0.0
-			var pos_ms: int = _exo_plugin.getPositionMs()
-			var dur_ms: int = _exo_plugin.getDurationMs()
-			var playing: bool = _exo_plugin.isPlaying()
-			if vr_ui and vr_ui.has_method("update_timeline"):
-				vr_ui.update_timeline(pos_ms, dur_ms, playing)
 
 func get_active_sub_mode() -> int:
 	match projection_mode:
@@ -454,6 +618,10 @@ func _apply_projection_visibility() -> void:
 	for layer in all_layers:
 		if layer:
 			layer.visible = false
+
+	if _win_stage != null:
+		_apply_screen_transform()
+		return
 
 	var pair := _get_active_layer_pair()
 	var left_layer: OpenXRCompositionLayer = pair[0]
@@ -559,6 +727,21 @@ func _apply_screen_transform() -> void:
 			eq.position = Vector3.ZERO
 			eq.rotation = Vector3.ZERO
 
+	if _win_stage != null:
+		_win_stage.configure(
+			_has_video_loaded,
+			projection_mode,
+			flat_sub_mode,
+			vr180_sub_mode,
+			stereo_mode,
+			swap_eyes,
+			Vector2(quad_w, quad_h),
+			screen_distance,
+			cyl_radius,
+			cyl_angle,
+			aspect
+		)
+
 func _bind_active_surfaces(force: bool) -> void:
 	if _exo_plugin == null or _exo_java_class == null:
 		return
@@ -585,6 +768,8 @@ func _bind_active_surfaces(force: bool) -> void:
 func load_video(path_or_url: String, display_name: String = "") -> void:
 	if not _loading_jellyfin_item:
 		_stop_jellyfin_session()
+	_folder_playlist.clear()
+	_folder_playlist_index = -1
 	_clear_active_smb_info()
 	_clear_active_local_info()
 	_clear_subtitle()
@@ -602,6 +787,8 @@ func load_video(path_or_url: String, display_name: String = "") -> void:
 		_exo_plugin.setSwapEyes(swap_eyes)
 		_bind_active_surfaces(true)
 		_exo_plugin.loadUri(path_or_url)
+	elif _win_player:
+		_win_player.call("open_uri", path_or_url)
 	else:
 		status_message.emit("Desktop preview cannot run ExoPlayer. Deploy to Quest 3 to play: " + current_title)
 
@@ -626,6 +813,10 @@ func load_local_video(uri_or_path: String, display_name: String = "", file_path:
 		_exo_plugin.setSwapEyes(swap_eyes)
 		_bind_active_surfaces(true)
 		_exo_plugin.loadLocalVideo(uri_or_path, file_path, rel_folder, current_title)
+	elif _win_player:
+		var target_path := file_path if not file_path.is_empty() else uri_or_path
+		_win_player.call("open_uri", target_path)
+		_try_auto_load_win_subtitle(target_path)
 	else:
 		status_message.emit("Desktop preview cannot run ExoPlayer. Deploy to Quest 3 to play: " + current_title)
 
@@ -701,6 +892,7 @@ func set_swap_eyes(swap: bool) -> void:
 	swap_eyes = swap
 	if _exo_plugin:
 		_exo_plugin.setSwapEyes(swap_eyes)
+	_apply_screen_transform()
 	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
 
 func close_video() -> void:
@@ -720,6 +912,10 @@ func close_video() -> void:
 	playback_state = "idle"
 	if _exo_plugin:
 		_exo_plugin.closeVideo()
+	if _win_player:
+		_win_player.call("close_video")
+	if _win_stage:
+		_win_stage.clear_frame()
 	# Hide all composition layers so nothing blocks the passthrough cameras.
 	for layer in [quad_left, quad_right, cyl_left, cyl_right, eq_left, eq_right]:
 		if layer:
@@ -741,30 +937,80 @@ func set_screen_distance(val: float) -> void:
 func toggle_play_pause() -> void:
 	if _exo_plugin:
 		_exo_plugin.togglePlayPause()
+	elif _win_player:
+		_win_player.call("toggle_play_pause")
 
 func seek_relative(delta_ms: int) -> void:
 	if _exo_plugin:
 		var target := maxi(0, _exo_plugin.getPositionMs() + delta_ms)
 		_exo_plugin.seekTo(target)
+	elif _win_player:
+		var target := maxi(0, int(_win_player.call("get_position_ms")) + delta_ms)
+		_win_player.call("seek_to", target)
 
 func seek_to_ms(pos_ms: int) -> void:
 	if _exo_plugin:
 		_exo_plugin.seekTo(maxi(0, pos_ms))
+	elif _win_player:
+		_win_player.call("seek_to", maxi(0, pos_ms))
 
 func set_volume(vol: float) -> void:
 	if _exo_plugin:
 		_exo_plugin.setVolume(vol)
+	elif _win_player:
+		_win_player.call("set_volume", vol)
 
 func set_speed(spd: float) -> void:
 	if _exo_plugin:
 		_exo_plugin.setPlaybackSpeed(spd)
+	elif _win_player:
+		_win_player.call("set_speed", spd)
 
 func set_looping(loop: bool) -> void:
 	if _exo_plugin:
 		_exo_plugin.setLooping(loop)
+	elif _win_player:
+		_win_player.call("set_looping", loop)
+
+func get_local_drives() -> Array:
+	if OS.get_name() == "Windows":
+		return WinMediaBridgeScript.list_drives()
+	return []
+
+func list_local_dir(dir_path: String) -> void:
+	if OS.get_name() != "Windows":
+		return
+	_win_local_dir_req_id += 1
+	var req_id := _win_local_dir_req_id
+	_win_run_bg(func():
+		var res := WinMediaBridgeScript.list_local_directory(dir_path)
+		if not bool(_win_cancel_flag[0]):
+			call_deferred("_on_win_local_dir_done", req_id, res)
+	)
+
+func _on_win_local_dir_done(req_id: int, res: Dictionary) -> void:
+	if req_id != _win_local_dir_req_id:
+		return
+	local_dir_list_received.emit(res)
+	if bool(res.get("ok", false)):
+		var items: Array = res.get("items", [])
+		status_message.emit("%s: %d item(s)" % [str(res.get("display_dir", "")), items.size()])
+	else:
+		status_message.emit(str(res.get("error", "Cannot open folder")))
 
 func scan_local_videos() -> void:
 	if _exo_plugin == null:
+		if OS.get_name() == "Windows":
+			if _win_local_scan_busy:
+				return
+			_win_local_scan_busy = true
+			status_message.emit(_tr("status_scanning_videos"))
+			_win_run_bg(func():
+				var items := WinMediaBridgeScript.scan_local_videos()
+				if not bool(_win_cancel_flag[0]):
+					call_deferred("_on_win_local_scan_done", items)
+			)
+			return
 		status_message.emit("Local Quest storage scan is available on Android/Quest 3.")
 		return
 	if not _exo_plugin.hasStoragePermission():
@@ -818,6 +1064,74 @@ func _apply_environment(enable_passthrough: bool) -> void:
 			dark_dome.visible = not enable_passthrough
 
 	environment_changed.emit(passthrough_enabled)
+
+func set_folder_playlist(entries: Array[Dictionary], current_index: int) -> void:
+	_folder_playlist = entries.duplicate()
+	_folder_playlist_index = current_index
+
+func play_previous_in_folder() -> bool:
+	return _play_folder_offset(-1)
+
+func play_next_in_folder() -> bool:
+	return _play_folder_offset(1)
+
+func _play_folder_offset(delta: int) -> bool:
+	if _folder_playlist.is_empty() or _folder_playlist_index < 0:
+		status_message.emit("No other video in current folder.")
+		return false
+	var target_idx := _folder_playlist_index + delta
+	if target_idx < 0:
+		status_message.emit("Already at the first video in this folder.")
+		return false
+	if target_idx >= _folder_playlist.size():
+		status_message.emit("Already at the last video in this folder.")
+		return false
+	_folder_playlist_index = target_idx
+	var entry: Dictionary = _folder_playlist[target_idx]
+	var src := str(entry.get("source", ""))
+	if src == "smb":
+		smb_play(
+			str(entry.get("server", "")),
+			str(entry.get("user", "")),
+			str(entry.get("pass", "")),
+			str(entry.get("share", "")),
+			str(entry.get("path", "")),
+			str(entry.get("name", ""))
+		)
+		return true
+	elif src == "local":
+		load_local_video(
+			str(entry.get("uri", "")),
+			str(entry.get("name", "")),
+			str(entry.get("file_path", "")),
+			str(entry.get("folder", ""))
+		)
+		return true
+	return false
+
+func center_ui() -> void:
+	if xr_camera == null:
+		return
+	var look_dir := -xr_camera.global_transform.basis.z.normalized()
+	if look_dir.length_squared() < 0.001:
+		look_dir = Vector3.FORWARD
+	var yaw := atan2(-look_dir.x, -look_dir.z)
+	var pitch := clampf(asin(clampf(look_dir.y, -0.99, 0.99)), deg_to_rad(-75.0), deg_to_rad(75.0))
+	ui_vertical_pitch = pitch
+	_save_view_settings()
+	if ui_anchor:
+		_apply_ui_position_at_pitch(yaw)
+	if video_stage and _has_video_loaded:
+		recenter_video()
+	else:
+		status_message.emit(_tr("status_video_recentered"))
+
+func show_ui() -> void:
+	if ui_anchor:
+		ui_anchor.visible = true
+		_place_ui_in_front_of_head()
+		if _webview_open and _exo_plugin:
+			_exo_plugin.webViewSetVisible(true)
 
 func toggle_ui() -> void:
 	if ui_anchor:
@@ -908,19 +1222,18 @@ func handle_surface_drag(pointer: Node, dragging: bool, _origin: Vector3, forwar
 
 	if video_stage == null:
 		return
-	var start_yaw := atan2(-_drag_start_dir.x, -_drag_start_dir.z)
-	var cur_yaw := atan2(-dir.x, -dir.z)
-	var d_yaw := wrapf(cur_yaw - start_yaw, -PI, PI)
-	var new_yaw := _drag_start_yaw + d_yaw
+	# Vertical-only drag: keep horizontal yaw fixed and adjust pitch up/down.
 	var new_pitch := clampf(_drag_start_pitch + d_pitch, deg_to_rad(-80.0), deg_to_rad(80.0))
 	video_stage.global_position = xr_camera.global_position
-	video_stage.global_rotation = Vector3(new_pitch, new_yaw, 0.0)
+	video_stage.global_rotation = Vector3(new_pitch, _drag_start_yaw, 0.0)
 
 func quit_app() -> void:
 	_stop_jellyfin_session()
 	set_webview_open(false)
 	if _exo_plugin:
 		_exo_plugin.releasePlayer()
+	if _win_player:
+		_win_player.call("shutdown")
 	get_tree().quit()
 
 # --- JELLYFIN WEBSOCKET CAST & PLAYBACK SYNC ---
@@ -1019,9 +1332,13 @@ func _on_jellyfin_playstate_command(cmd: String, seek_ms: int) -> void:
 		"Pause":
 			if _exo_plugin:
 				_exo_plugin.pause()
+			elif _win_player:
+				_win_player.call("pause")
 		"Unpause":
 			if _exo_plugin:
 				_exo_plugin.play()
+			elif _win_player:
+				_win_player.call("play")
 		"Stop":
 			close_video()
 		"Seek":
@@ -1474,8 +1791,46 @@ func _on_permission_result(granted: bool) -> void:
 	else:
 		status_message.emit(_tr("status_perm_denied"))
 
+func _on_win_local_scan_done(items: Array) -> void:
+	_win_local_scan_busy = false
+	media_list_received.emit(items)
+	status_message.emit("Found %d local video(s)" % items.size())
+
+func _on_win_smb_list_done(req_id: int, res: Dictionary) -> void:
+	if req_id != _win_smb_req_id:
+		return
+	smb_list_received.emit(res)
+	if bool(res.get("ok", false)):
+		var items: Array = res.get("items", [])
+		status_message.emit("SMB: %d item(s)" % items.size())
+	else:
+		status_message.emit("SMB error: " + str(res.get("error", "Unknown error")))
+
+func _on_win_sub_list_done(req_id: int, res: Dictionary) -> void:
+	if req_id != _win_sub_req_id:
+		return
+	smb_sub_list_received.emit(res)
+
+func _on_win_sub_read_done(req_id: int, display_name: String, res: Dictionary) -> void:
+	if req_id != _win_sub_req_id:
+		return
+	if bool(res.get("ok", false)):
+		_on_smb_sub_loaded(display_name, str(res["content"]), "")
+	else:
+		_on_smb_sub_loaded(display_name, "", str(res.get("error", "Read failed")))
+
 func smb_list(server_input: String, username: String, password: String, share: String = "", rel_path: String = "") -> void:
 	if _exo_plugin == null:
+		if OS.get_name() == "Windows":
+			_win_smb_req_id += 1
+			var req_id := _win_smb_req_id
+			status_message.emit("Connecting to SMB: %s…" % server_input)
+			_win_run_bg(func():
+				var res := WinMediaBridgeScript.smb_list(server_input, username, password, share, rel_path, _win_cancel_flag)
+				if not bool(_win_cancel_flag[0]):
+					call_deferred("_on_win_smb_list_done", req_id, res)
+			)
+			return
 		status_message.emit("SMB browsing is available on Meta Quest 3 (Android).")
 		smb_list_received.emit({ "ok": false, "error": "Desktop preview cannot connect via SMB." })
 		return
@@ -1507,6 +1862,10 @@ func smb_play(server_input: String, username: String, password: String, share: S
 		_exo_plugin.setSwapEyes(swap_eyes)
 		_bind_active_surfaces(true)
 		_exo_plugin.smbPlay(server_input, username, password, share, rel_path)
+	elif _win_player:
+		var unc := WinMediaBridgeScript.build_unc_path(server_input, share, rel_path)
+		_win_player.call("open_uri", unc)
+		_try_auto_load_win_subtitle(unc)
 	else:
 		status_message.emit("Desktop preview cannot stream SMB video.")
 
@@ -1555,6 +1914,8 @@ func select_audio_track(list_idx: int) -> void:
 	_active_audio_idx = list_idx
 	if _exo_plugin:
 		_exo_plugin.selectAudioTrack(int(track.get("group_idx", 0)), int(track.get("track_idx", 0)))
+	elif _win_player:
+		_win_player.call("select_audio_track", int(track.get("track_idx", 0)))
 	audio_tracks_updated.emit(audio_tracks, _active_audio_idx)
 	status_message.emit(_tr("status_audio_track", [str(track.get("label", ""))]))
 
@@ -1620,8 +1981,8 @@ func _update_subtitle_display() -> void:
 	var text := ""
 	if _using_embedded_sub:
 		text = _embedded_cue_text
-	elif _exo_plugin != null and not _subtitle_cues.is_empty():
-		var pos_ms: int = _exo_plugin.getPositionMs()
+	elif (_exo_plugin != null or _win_player != null) and not _subtitle_cues.is_empty():
+		var pos_ms := _get_active_position_ms()
 		text = SubtitleParserScript.find_cue_text(_subtitle_cues, pos_ms)
 	if text != _last_sub_text:
 		_last_sub_text = text
@@ -1637,6 +1998,8 @@ func select_embedded_subtitle(list_idx: int) -> void:
 		_embedded_cue_bmp_size = Vector2i.ZERO
 		if _exo_plugin:
 			_exo_plugin.selectEmbeddedSubtitle(-1, -1)
+		elif _win_player:
+			_win_player.call("select_sub_track", -1)
 		_last_sub_text = ""
 		_update_subtitle_display()
 		embedded_sub_tracks_updated.emit(embedded_sub_tracks, _active_embedded_idx)
@@ -1653,6 +2016,8 @@ func select_embedded_subtitle(list_idx: int) -> void:
 	_last_sub_text = ""
 	if _exo_plugin:
 		_exo_plugin.selectEmbeddedSubtitle(int(track.get("group_idx", 0)), int(track.get("track_idx", 0)))
+	elif _win_player:
+		_win_player.call("select_sub_track", int(track.get("track_idx", 0)))
 	_update_subtitle_display()
 	subtitle_status_changed.emit(_subtitle_enabled, _subtitle_name)
 	embedded_sub_tracks_updated.emit(embedded_sub_tracks, _active_embedded_idx)
@@ -1715,6 +2080,8 @@ func _on_embedded_cue_bitmap_changed(b64_png: String) -> void:
 func set_subtitle_enabled(enabled: bool) -> void:
 	_subtitle_enabled = enabled
 	_last_sub_text = ""
+	if _win_player:
+		_win_player.call("set_bitmap_sub_visible", enabled and _using_embedded_sub)
 	_update_subtitle_display()
 	subtitle_status_changed.emit(_subtitle_enabled, _subtitle_name)
 
@@ -1756,6 +2123,11 @@ func list_subtitles() -> void:
 
 func list_local_subtitles() -> void:
 	if _exo_plugin == null:
+		if OS.get_name() == "Windows":
+			var base_dir := _last_local_file_path.get_base_dir() if not _last_local_file_path.is_empty() else _last_local_uri.get_base_dir()
+			var res := WinMediaBridgeScript.list_folder_subtitles(base_dir, "local")
+			smb_sub_list_received.emit(res)
+			return
 		smb_sub_list_received.emit({ "ok": false, "source": "local", "error": "Local subtitle browsing is available on Meta Quest 3 (Android)." })
 		return
 	if _last_local_uri.is_empty() and _last_local_file_path.is_empty() and _last_local_folder.is_empty():
@@ -1766,6 +2138,13 @@ func list_local_subtitles() -> void:
 
 func load_local_subtitle(path_or_uri: String, display_name: String) -> void:
 	if _exo_plugin == null:
+		if OS.get_name() == "Windows":
+			var res := WinMediaBridgeScript.read_text_file(path_or_uri)
+			if bool(res.get("ok", false)):
+				_on_smb_sub_loaded(display_name, str(res["content"]), "")
+			else:
+				_on_smb_sub_loaded(display_name, "", str(res.get("error", "Read failed")))
+			return
 		status_message.emit("Local subtitle loading is available on Meta Quest 3 (Android).")
 		return
 	status_message.emit("Loading subtitle: " + display_name)
@@ -1786,6 +2165,21 @@ func request_all_files_permission() -> void:
 
 func list_smb_subtitles() -> void:
 	if _exo_plugin == null:
+		if OS.get_name() == "Windows":
+			if _last_smb_server.is_empty() or _last_smb_share.is_empty():
+				smb_sub_list_received.emit({ "ok": false, "source": "smb", "error": "Play an SMB video first to load subtitles from its folder." })
+				return
+			_win_sub_req_id += 1
+			var req_id := _win_sub_req_id
+			var unc_dir := WinMediaBridgeScript.build_unc_path(_last_smb_server, _last_smb_share, _last_smb_dir)
+			var sh := _last_smb_share
+			status_message.emit("Scanning SMB folder for subtitles…")
+			_win_run_bg(func():
+				var res := WinMediaBridgeScript.list_folder_subtitles(unc_dir, "smb", sh, _win_cancel_flag)
+				if not bool(_win_cancel_flag[0]):
+					call_deferred("_on_win_sub_list_done", req_id, res)
+			)
+			return
 		smb_sub_list_received.emit({ "ok": false, "source": "smb", "error": "Subtitle loading from SMB is available on Meta Quest 3 (Android)." })
 		return
 	if _last_smb_server.is_empty() or _last_smb_share.is_empty():
@@ -1796,6 +2190,17 @@ func list_smb_subtitles() -> void:
 
 func load_smb_subtitle(share: String, rel_path: String, display_name: String) -> void:
 	if _exo_plugin == null:
+		if OS.get_name() == "Windows":
+			_win_sub_req_id += 1
+			var req_id := _win_sub_req_id
+			var target_path := rel_path if rel_path.begins_with("\\\\") else WinMediaBridgeScript.build_unc_path(_last_smb_server, share, rel_path)
+			status_message.emit("Loading subtitle: " + display_name)
+			_win_run_bg(func():
+				var res := WinMediaBridgeScript.read_text_file(target_path)
+				if not bool(_win_cancel_flag[0]):
+					call_deferred("_on_win_sub_read_done", req_id, display_name, res)
+			)
+			return
 		status_message.emit("SMB subtitle loading is available on Meta Quest 3 (Android).")
 		return
 	if _last_smb_server.is_empty():
@@ -1839,6 +2244,8 @@ func _on_smb_sub_loaded(display_name: String, content: String, err_msg: String) 
 	_embedded_cue_bmp_size = Vector2i.ZERO
 	if _exo_plugin:
 		_exo_plugin.selectEmbeddedSubtitle(-1, -1)
+	elif _win_player:
+		_win_player.call("select_sub_track", -1)
 	_last_sub_text = ""
 	_update_subtitle_display()
 	subtitle_status_changed.emit(_subtitle_enabled, _subtitle_name)

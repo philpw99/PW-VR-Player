@@ -1,6 +1,10 @@
 extends Node3D
 
+const HandPalmMenuScript := preload("res://scripts/hand_palm_menu.gd")
+
 @onready var player_controller: PlayerController = $PlayerController
+@onready var xr_origin: XROrigin3D = $XROrigin3D
+@onready var xr_camera: XRCamera3D = $XROrigin3D/XRCamera3D
 @onready var ui_anchor: Node3D = $UIAnchor
 @onready var ui_viewport: SubViewport = $UIAnchor/UISubViewport
 @onready var vr_ui: VRPlayerUI = $UIAnchor/UISubViewport/VRPlayerUI
@@ -11,6 +15,7 @@ extends Node3D
 
 var _desktop_hint_shown: bool = false
 var _both_hands_pinch_latched: bool = false
+var _palm_menu: HandPalmMenuScript = null
 
 func _ready() -> void:
 	# Bind UI texture explicitly so material always resolves cleanly.
@@ -56,9 +61,51 @@ func _ready() -> void:
 	vr_ui.attach_controller(player_controller)
 	player_controller.vr_ui = vr_ui
 
+	# Quest 3 hand-tracking palm playback menu (look at left palm at eye level, poke with right index finger).
+	_palm_menu = HandPalmMenuScript.new()
+	_palm_menu.name = "HandPalmMenu"
+	_palm_menu.xr_origin = xr_origin
+	_palm_menu.xr_camera = xr_camera
+	add_child(_palm_menu)
+	_palm_menu.play_pause_pressed.connect(player_controller.toggle_play_pause)
+	_palm_menu.seek_requested.connect(player_controller.seek_relative)
+	_palm_menu.seek_to_ms_requested.connect(player_controller.seek_to_ms)
+	_palm_menu.previous_video_pressed.connect(player_controller.play_previous_in_folder)
+	_palm_menu.next_video_pressed.connect(player_controller.play_next_in_folder)
+	_palm_menu.passthrough_toggled.connect(player_controller.toggle_passthrough)
+	_palm_menu.center_ui_pressed.connect(player_controller.center_ui)
+	_palm_menu.show_ui_pressed.connect(func():
+		left_pointer.suppress_until_release()
+		right_pointer.suppress_until_release()
+		player_controller.show_ui()
+	)
+	_palm_menu.set_passthrough_state(player_controller.passthrough_enabled)
+	player_controller.environment_changed.connect(func(pt_enabled: bool):
+		if _palm_menu:
+			_palm_menu.set_passthrough_state(pt_enabled)
+	)
+	player_controller.state_updated.connect(func(_st: String, playing: bool):
+		if _palm_menu:
+			_palm_menu.set_playing_state(playing)
+	)
+	player_controller.timeline_updated.connect(func(pos_ms: int, dur_ms: int, playing: bool):
+		if _palm_menu:
+			_palm_menu.update_timeline(pos_ms, dur_ms, playing)
+	)
+	player_controller.video_closed.connect(func():
+		if _palm_menu:
+			_palm_menu.update_timeline(0, 0, false)
+	)
+
 func _process(_delta: float) -> void:
+	if _palm_menu:
+		# Don't pop up the quick playback menu when left hand is actively pointing at / clicking the main UI.
+		_palm_menu.suppress_open = (ui_anchor != null and ui_anchor.visible and left_pointer != null and left_pointer._hovering_ui)
+		if right_pointer:
+			right_pointer.external_interaction_active = _palm_menu.is_interacting()
 	# In hand tracking mode, require BOTH hands pinching simultaneously to re-open a hidden UI.
-	var both_pinching := left_pointer.is_hand_pinching() and right_pointer.is_hand_pinching()
+	var palm_open := _palm_menu != null and _palm_menu.is_menu_visible()
+	var both_pinching := (not palm_open) and left_pointer.is_hand_pinching() and right_pointer.is_hand_pinching()
 	if both_pinching:
 		if not _both_hands_pinch_latched:
 			_both_hands_pinch_latched = true

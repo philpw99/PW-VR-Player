@@ -1,0 +1,12 @@
+[configuration]
+entry_symbol = "pw_win_player_init"
+compatibility_minimum = "4.5"
+reloadable = false
+
+[libraries]
+windows.debug.x86_64 = "res://addons/pw_win_player/bin/pw_win_player.windows.x86_64.dll"
+windows.release.x86_64 = "res://addons/pw_win_player/bin/pw_win_player.windows.x86_64.dll"
+
+[dependencies]
+windows.debug.x86_64 = { "res://addons/pw_win_player/bin/libmpv-2.dll": "" }
+windows.release.x86_64 = { "res://addons/pw_win_player/bin/libmpv-2.dll": "" }
