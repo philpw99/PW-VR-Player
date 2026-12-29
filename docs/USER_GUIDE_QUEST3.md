@@ -1,6 +1,10 @@
+<p align="center">
+  <strong>English</strong> | <a href="USER_GUIDE_QUEST3_CN.md">简体中文</a>
+</p>
+
 # PW VR Player — Meta Quest 3 User Guide
 
-Welcome to **PW VR Player** for **Meta Quest 3** (v1.2.0). This guide covers installation, hand-tracking gestures (including the **Left-Hand Pinch Quick Playback Menu**), Quest Touch controller controls, every UI tab, Jellyfin Cast, SMB streaming, subtitles, and the built-in WebView browser.
+Welcome to **PW VR Player** for **Meta Quest 3** (v1.3.0). This guide covers installation, hand-tracking gestures (including the **Left-Hand Pinch Quick Playback Menu**), Quest Touch controller controls, every UI tab, Jellyfin Cast, SMB streaming, `.jpg`/`.png` image viewing, subtitles, and the built-in WebView browser.
 
 > Looking for the PCVR version? See the **[Windows OpenXR User Guide](USER_GUIDE_WINDOWS.md)**.
 
@@ -23,15 +27,16 @@ Welcome to **PW VR Player** for **Meta Quest 3** (v1.2.0). This guide covers ins
 
 ## 1. Installation & Quick Start
 
-1. Download **`PW-VR-Player-v1.2.0-Quest3.apk`** from the [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) page and sideload it onto your Meta Quest 3 (via SideQuest or `adb install -r PW-VR-Player-v1.2.0-Quest3.apk`).
+1. Download **`PW-VR-Player-v1.3.0-Quest3.apk`** from the [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) page and sideload it onto your Meta Quest 3 (via SideQuest or `adb install -r PW-VR-Player-v1.3.0-Quest3.apk`).
 2. Launch **PW VR Player** from **App Library → Unknown Sources**.
 3. By default, **Passthrough is ON** and the main control panel floats directly in front of you.
-4. Pick a video source from the top tab strip:
+4. Pick a media source from the top tab strip:
    - **Network** — Browse Windows/NAS **SMB** shares or connect **Jellyfin** to cast remotely.
-   - **Local Files** — Play videos stored on your Quest 3 internal storage.
-   - **Stream URL** — Open a direct HTTP/HTTPS/HLS/DASH video URL.
+   - **Local Files** — Browse folders, videos, and `.jpg`/`.png` images stored on your Quest 3 internal storage.
+   - **Stream URL** — Open a direct HTTP/HTTPS/HLS/DASH video or image URL.
    - **WebView** — Open the resizable flat/curved in-VR browser and click any video link to play natively.
 5. Hide the main UI while watching:
+   - **Auto-Hide (5 seconds):** After a video begins playback, if there is no controller button press or hand pinch for **5 seconds**, the main UI hides automatically.
    - **Controllers:** Pull the **Index Trigger** in empty space outside the UI to hide or show it.
    - **Hand Tracking:** **Single-hand pinch** outside the UI to hide it; use **Left-Hand Pinch** for the compact Quick Playback Menu, or **pinch with BOTH hands simultaneously** to bring the main UI back.
 
@@ -92,7 +97,7 @@ All controller bindings work identically on **both Left and Right Meta Quest Tou
 ### Header Bar
 - **Media Info Badge** *(top-left)*: Shows `READY` / `BUFFERING`, or resolution + codecs (e.g., `7680×3840 • HEVC • DTS`), with the current video title below it.
 - **Passthrough: ON / OFF**: Toggles between Meta Quest 3 color passthrough (default **ON**) and dark cinema void (**OFF**).
-- **Close Video**: Stops playback, clears video layers and subtitles, and restores **Passthrough: ON**.
+- **Close Video**: Stops playback, clears video/image layers and subtitles, and restores **Passthrough: ON**. Automatically **greyed out and disabled** when no media is loaded.
 - **Re-Center**: Centers the video directly in front of your current head look direction (including up/down tilt—ideal when reclining).
 - **Quit** *(red button)*: Cleanly shuts down ExoPlayer/WebView and exits the app.
 
@@ -112,7 +117,7 @@ All controller bindings work identically on **both Left and Right Meta Quest Tou
 
 ### Timeline & Playback Row
 - **Timeline Seek Bar**: Thick track with a large rectangular cursor for easy VR aiming. Drag or click anywhere to seek; elapsed and total time appear on the right.
-- **−10s** / **▶ Play / ⏸ Pause** / **+30s**: Core transport controls.
+- **⏮ Previous** / **−10s** / **▶ Play / ⏸ Pause** / **+30s** / **Next ⏭**: Core transport controls. **Previous** and **Next** open the previous or next video/image in the current local or SMB folder.
 - **Loop: OFF / ON**: Loops the active video continuously when enabled.
 - **Speed** *(to the right of Loop)*: Dropdown to select playback speed (`0.5x`, `1.0x`, `1.25x`, `1.5x`, `2.0x`).
 
@@ -155,7 +160,7 @@ The **Network** tab contains two sub-panels: **SMB** and **Jellyfin**.
 Stream videos over Wi-Fi from a Windows shared folder, macOS share, or NAS (SMB2 / SMB3).
 1. Enter **SMB Server IP/Name** (e.g. `192.168.1.50` or `192.168.1.50/Movies`), optional **User Name**, and optional **Password** on the top row (click any input to open the VR soft keyboard), then click **Connect**.
 2. Connected servers are saved to the **Previous Server List** (left column, up to 10 entries) for one-tap reconnection.
-3. Click folders (`📁`) to browse, **UP** to return to the parent folder (automatically restoring your previous scroll position), or click any video (`🎬`) to start playback immediately. Your last SMB folder and scroll positions are remembered across restarts.
+3. Click folders (`📁`) to browse, **UP** to return to the parent folder (automatically restoring your previous scroll position), or click any video (`🎬`) or `.jpg`/`.png` image (`🖼️`) to open immediately. Your last SMB folder and scroll positions are remembered across restarts.
 
 ### Jellyfin Panel
 ![Network Jellyfin Panel](screenshots/06_jellyfin.png)
@@ -172,9 +177,11 @@ Connect directly to your **Jellyfin** server via its WebSocket API so **PW VR Pl
 
 ![Local Files Tab](screenshots/03_local_files.png)
 
-Play videos copied directly onto your Meta Quest 3 (`/sdcard/Movies`, `Download`, `DCIM`, and `Videos`).
-- Click **Scan Quest Storage** to refresh (grant the Android video storage permission prompt on first use).
-- Click any video to play immediately with automatic matching subtitle detection. Using **Prev / Next** in the left-hand pinch playback menu cycles through videos in the same local folder.
+Browse folders, videos (`🎬`), and `.jpg`/`.png` images (`🖼️`) stored on your Meta Quest 3 internal storage (`/sdcard`, `Movies`, `Download`, `DCIM`, `Pictures`, `Videos`, etc.).
+- Shows the current directory path, an **UP** button to return to the parent folder (disabled at the storage root), and a scrollable **File / Folder List**.
+- Click any folder (`📁`) to enter it, or click any video/image to open it immediately (videos automatically load matching external subtitles in the same folder).
+- Remembers your last browsed folder and per-folder scroll position across restarts; **Previous / Next** cycles through media in the same folder.
+- On first launch, grant the Android media storage permission prompt (for full browsing of non-media folders or external `.srt`/`.ass` subtitles, you can also enable **All Files Access** in Android Settings).
 
 ---
 

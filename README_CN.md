@@ -12,8 +12,8 @@
 - **Windows OpenXR（PCVR）：** 支持 **Pimax（小派）**、**SteamVR**、**Valve Index**、**HTC Vive**、**WMR** 及 **Quest Link / Virtual Desktop**，基于原生 **libmpv GDExtension**（`PWWinPlayer`），采用 **NVDEC / D3D11VA** 硬件解码与 **Vulkan–OpenGL GPU 到 GPU 真零拷贝显存共享**，实现流畅的 **8K 60fps（真单眼 4K）** 播放，同时 Windows 桌面窗口直接显示完整实时主界面（不镜像 VR 画面），支持完整鼠标与键盘控制。
 
 > ### 用户指南
-> - **[Meta Quest 3 用户指南（英文）](docs/USER_GUIDE_QUEST3.md)** — Quest 3 独立安装配置、手势追踪与左手捏合快捷播放菜单、Touch 手柄操作、SMB/Jellyfin/本地/流媒体播放，以及曲面/平面 WebView 浏览器说明。
-> - **[Windows OpenXR (PCVR) 用户指南（英文）](docs/USER_GUIDE_WINDOWS.md)** — Windows PCVR 配置、单眼 4K GPU 零拷贝渲染、桌面窗口鼠标/键盘控制、支持的手柄型号、本地磁盘与文件夹浏览、SMB/Jellyfin/流媒体播放与常见问题排查。
+> - **[Meta Quest 3 用户指南](docs/USER_GUIDE_QUEST3_CN.md)** — Quest 3 独立安装配置、手势追踪与左手捏合快捷播放菜单、Touch 手柄操作、SMB/Jellyfin/本地目录与文件浏览/流媒体播放、`.jpg`/`.png` 图片浏览，以及曲面/平面 WebView 浏览器说明。
+> - **[Windows OpenXR (PCVR) 用户指南](docs/USER_GUIDE_WINDOWS_CN.md)** — Windows PCVR 配置、单眼 4K GPU 零拷贝渲染、桌面窗口鼠标/键盘控制、支持的手柄型号、本地磁盘与文件夹浏览、SMB/Jellyfin/流媒体播放、`.jpg`/`.png` 图片浏览与常见问题排查。
 >
 > 查看 **[Changelog.txt](Changelog.txt)** 获取 **v1.3.0** 完整更新日志，并在 **[Releases](https://github.com/philpw99/PW-VR-Player/releases)** 页面下载预编译安装包。
 
@@ -37,7 +37,7 @@
 ![网络 Jellyfin 面板](docs/screenshots/zh/06_jellyfin.png)
 
 ### 本地文件（Local Files）
-浏览并播放本地视频 — Meta Quest 3 上支持一键扫描本机存储目录；Windows 上提供双栏原生 **磁盘驱动器与文件夹浏览器**（带 **上一级** 返回与滚动位置记忆），双平台均支持自动加载同目录同名外挂字幕。
+浏览并打开本地文件夹、视频与 `.jpg`/`.png` 图片 — Meta Quest 3 上提供目录与文件浏览器（支持 **上一级** 返回与文件夹/滚动位置记忆），Windows 上提供双栏原生 **磁盘驱动器与文件夹浏览器**，双平台均支持自动加载同目录同名外挂字幕。
 
 ![本地文件界面](docs/screenshots/zh/03_local_files.png)
 
@@ -70,7 +70,7 @@
 - **多片源支持与内置浏览器**
   - **SMB2 / SMB3 局域网共享：** Quest 3 采用 SMBJ + 本地流媒体代理；Windows 采用非阻塞后台原生 UNC 访问（2.5 秒快速超时防卡死），保存历史服务器与每个文件夹的滚动位置。
   - **Jellyfin WebSocket 投屏与进度同步：** 集成在 **网络** 标签页内，支持从手机/电脑浏览器或 Quest 内置浏览器一键投屏至 **PW VR Player**，同步远程控制与观看进度。
-  - **本地文件浏览：** Quest 3 支持本机存储扫描；Windows 提供双栏 **磁盘与文件夹浏览器**（支持 **上一级** 导航与滚动位置持久化记忆）。
+  - **本地文件与图片浏览：** Quest 3 与 Windows 均支持浏览文件夹、视频与 `.jpg`/`.png` 图片（Quest 3 为目录与文件浏览器，Windows 为双栏磁盘与文件夹浏览器，均支持 **上一级** 导航与文件夹/滚动位置持久化记忆）。
   - **直链流媒体播放：** 支持 5 条历史记录与 VR 软键盘快捷输入。
   - **原生集成浏览器 WebView** *(Quest 3)*：支持 **平面 / 曲面** 切换、边框缩放、双目标软键盘与视频直链自动拦截播放。
 - **VR 人体工学、手柄、手势与 Windows 键鼠操控**
@@ -99,9 +99,11 @@
 │       ├── SmbClientManager.kt         # SMB2/SMB3 目录浏览与本地 HTTP Range 代理
 │       └── WebViewManager.kt           # VirtualDisplay + Presentation 原生 Android WebView
 ├── docs/
-│   ├── USER_GUIDE_QUEST3.md    # Meta Quest 3 用户指南
-│   ├── USER_GUIDE_WINDOWS.md   # Windows OpenXR (PCVR) 用户指南
-│   └── screenshots/            # 上方展示的界面截图
+│   ├── USER_GUIDE_QUEST3.md      # Meta Quest 3 用户指南（英文）
+│   ├── USER_GUIDE_QUEST3_CN.md   # Meta Quest 3 用户指南（中文）
+│   ├── USER_GUIDE_WINDOWS.md     # Windows OpenXR (PCVR) 用户指南（英文）
+│   ├── USER_GUIDE_WINDOWS_CN.md  # Windows OpenXR (PCVR) 用户指南（中文）
+│   └── screenshots/              # 上方展示的英文与中文界面截图
 ├── Changelog.txt               # 版本更新记录
 ├── openxr_action_map.tres      # 多手柄 OpenXR 输入映射（Touch、Index、Vive、WMR、Simple、手势）
 ├── project.godot               # Godot 4.7 项目配置

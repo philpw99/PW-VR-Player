@@ -1,3 +1,7 @@
+<p align="center">
+  <strong>English</strong> | <a href="USER_GUIDE_WINDOWS_CN.md">简体中文</a>
+</p>
+
 # PW VR Player — Windows OpenXR (PCVR) User Guide
 
 Welcome to **PW VR Player** for **Windows OpenXR (PCVR)** (v1.3.0). Powered by **Godot 4.7 Vulkan**, **OpenXR**, and a native **libmpv** backend with **NVDEC / D3D11VA** hardware decoding and **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing**, PW VR Player plays up to **8K 60fps (true 4K per eye)** flat, curved, 3D, VR180, and VR360 videos smoothly across Windows PCVR headsets.
@@ -132,7 +136,7 @@ Last-used projection, sub-mode, and stereo settings are remembered automatically
 Browse and play videos directly from Windows/NAS SMB shares using native Windows UNC networking (`\\server\share`) on asynchronous background threads (so slow or unreachable servers never freeze VR rendering, timing out cleanly in ~2.5 seconds).
 1. Enter **SMB Server IP/Name** (e.g. `192.168.1.50` or `192.168.1.50/Movies`), optional **User Name**, and optional **Password** (using either the floating VR soft keyboard or your physical keyboard), then click **Connect**.
 2. Connected servers are saved to the **Previous Server List** (left column, up to 10 entries).
-3. Click folders (`📁`) to browse, **UP** to return to the parent folder (restoring your saved scroll position), or click any video (`🎬`) to play with automatic matching subtitle detection.
+3. Click folders (`📁`) to browse, **UP** to return to the parent folder (restoring your saved scroll position), or click any video (`🎬`) or `.jpg`/`.png` image (`🖼️`) to open immediately (with automatic matching subtitle detection for videos).
 
 ### Jellyfin Panel
 ![Network Jellyfin Panel](screenshots/06_jellyfin.png)
@@ -148,7 +152,7 @@ Connect directly to your **Jellyfin** server via WebSocket to cast from Jellyfin
 
 On Windows, the **Local Files** tab provides a fast two-column native filesystem browser:
 - **Left Column (`Drives`):** Lists all accessible Windows drives (`C:\`, `D:\`, `E:\`, etc.) with active-drive highlighting. Click any drive to switch directly to it.
-- **Right Column (`File / Folder List`):** Shows the current Windows path, an **Up** button (automatically disabled at drive root), and a scrollable list of subfolders (`📁`) and supported video files (`🎬`, with file sizes).
+- **Right Column (`File / Folder List`):** Shows the current Windows path, an **Up** button (automatically disabled at drive root), and a scrollable list of subfolders (`📁`), supported video files (`🎬`), and `.jpg`/`.png` images (`🖼️`) with file sizes.
 - **Persistent Scroll & Folder Memory:**
   - Automatically remembers your last browsed folder across restarts.
   - Remembers the scroll position of every visited folder — when you enter a subfolder and click **Up** (or switch tabs and come back), the list restores right to where you left off.
@@ -160,7 +164,7 @@ On Windows, the **Local Files** tab provides a fast two-column native filesystem
 
 ![Stream URL Tab](screenshots/04_stream_url.png)
 
-Play direct `http://`, `https://`, `.mp4`, `.mkv`, HLS `.m3u8`, DASH `.mpd`, or `/stream` URLs.
+Play direct `http://`, `https://`, `.mp4`, `.mkv`, HLS `.m3u8`, DASH `.mpd`, `/stream` video URLs, or `.jpg`/`.png` image URLs.
 - Supports both the floating **VR Soft Keyboard** (with `https://`, `http://`, `192.168.`, `.mp4`, `.m3u8`, `.mpd` shortcuts) and a physical keyboard.
 - **History (N) ▾** stores your **last 5 played URLs** for instant replay.
 

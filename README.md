@@ -37,7 +37,7 @@ Sign in once to connect via the Jellyfin WebSocket API and appear in Jellyfin's 
 ![Network Jellyfin Panel](docs/screenshots/06_jellyfin.png)
 
 ### Local Files
-Browse and play local videos — with Quest Storage scanning on Meta Quest 3 and a native two-column **Drive & Folder Browser** (with **Up** navigation and persistent scroll memory) on Windows, both with automatic matching subtitle loading.
+Browse local folders, videos, and `.jpg`/`.png` images — with a directory & file browser (**UP** navigation and persistent folder/scroll memory) on Meta Quest 3 and a two-column **Drive & Folder Browser** on Windows, both with automatic matching subtitle loading.
 
 ![Local Files Tab](docs/screenshots/03_local_files.png)
 
