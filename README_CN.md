@@ -24,32 +24,32 @@
 ### 播放器（Player）
 包含播放/暂停、上一集/下一集、快退/快进、倍速选择、分辨率/编解码显示、常驻音轨切换、带图标的投影与立体模式按钮、字幕控制与 7 色文字颜色选择器、紧凑的平面画面大小/距离滑块、电量与 FPS 监控，以及多语言切换。
 
-![播放器界面](docs/screenshots/01_player.png)
+![播放器界面](docs/screenshots/zh/01_player.png)
 
 ### 网络 — SMB
 直接在 VR 内浏览 Windows / NAS 的 SMB2 与 SMB3 共享文件夹，自动保存历史服务器列表、记住各文件夹的滚动位置，并支持局域网直接串流播放与同名外挂字幕自动加载。
 
-![网络 SMB 面板](docs/screenshots/02_network.png)
+![网络 SMB 面板](docs/screenshots/zh/02_network.png)
 
 ### 网络 — Jellyfin 投屏
 登录一次即可通过 Jellyfin WebSocket API 连接服务器，并在 Jellyfin 的投屏菜单中显示为 **PW VR Player** — 支持远程播放/暂停/跳转/停止、自动加载外挂字幕，以及观看进度与已看状态实时同步。
 
-![网络 Jellyfin 面板](docs/screenshots/06_jellyfin.png)
+![网络 Jellyfin 面板](docs/screenshots/zh/06_jellyfin.png)
 
 ### 本地文件（Local Files）
 浏览并播放本地视频 — Meta Quest 3 上支持一键扫描本机存储目录；Windows 上提供双栏原生 **磁盘驱动器与文件夹浏览器**（带 **上一级** 返回与滚动位置记忆），双平台均支持自动加载同目录同名外挂字幕。
 
-![本地文件界面](docs/screenshots/03_local_files.png)
+![本地文件界面](docs/screenshots/zh/03_local_files.png)
 
 ### 流媒体链接（Stream URL）
 直接播放 HTTP/HTTPS/HLS/DASH 视频流，支持最近 5 条链接历史下拉菜单，内置 VR 软键盘并提供快捷输入按钮（`https://`、`http://`、`192.168.`、`.mp4`、`.m3u8`、`.mpd`）。
 
-![流媒体链接界面](docs/screenshots/04_stream_url.png)
+![流媒体链接界面](docs/screenshots/zh/04_stream_url.png)
 
 ### 内置浏览器 WebView *(Meta Quest 3)*
 支持自由拖拽缩放边框、**平面 / 曲面** 显示切换、地址栏历史记录、地址栏/网页双目标软键盘、上下拖动定位，并自动拦截视频直链（`.mp4`、`.mkv`、`.mov`、`.m3u8`、`/stream` 等）一键转入 VR 播放器播放。
 
-![内置浏览器](docs/screenshots/05_webview.png)
+![内置浏览器](docs/screenshots/zh/05_webview.png)
 
 ---
 
