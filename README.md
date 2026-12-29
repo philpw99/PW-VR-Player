@@ -1,17 +1,21 @@
 <p align="center">
+  <strong>English</strong> | <a href="README_CN.md">简体中文</a>
+</p>
+
+<p align="center">
 <img width="456" height="456" alt="PW VR Player Logo" src="https://github.com/user-attachments/assets/bcf720f3-3873-4366-99dd-a68a562134d4" />
 </p>
 
 **PW VR Player** is a standalone, dual-platform VR video player for **Meta Quest 3 (Android)** and **Windows OpenXR (PCVR)** built with **Godot 4.7**.
 
 - **Meta Quest 3:** Direct **OpenXR Composition Layers** (`Quad`, `Cylinder`, `Equirect`) at up to **8K** resolution, powered by a custom native Android plugin with **Media3 ExoPlayer**, **FFmpeg audio decoding**, **SMBJ (SMB2/SMB3)**, **Jellyfin WebSocket Cast**, **hand tracking**, and a **Flat/Curved WebView** browser.
-- **Windows OpenXR (PCVR):** Supports **Pimax**, **SteamVR**, **Valve Index**, **HTC Vive**, **WMR**, and **Quest Link / Virtual Desktop**, powered by a native **libmpv GDExtension** (`PWWinPlayer`) with zero-copy **NVDEC / D3D11VA** hardware decoding, async OpenGL PBO readback, and direct Vulkan `Texture2DRD` upload for smooth **8K 60fps** playback.
+- **Windows OpenXR (PCVR):** Supports **Pimax**, **SteamVR**, **Valve Index**, **HTC Vive**, **WMR**, and **Quest Link / Virtual Desktop**, powered by a native **libmpv GDExtension** (`PWWinPlayer`) with **NVDEC / D3D11VA** hardware decoding and **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing** for smooth **8K 60fps (true 4K per eye)** playback, plus a live non-mirrored desktop UI window with full mouse & keyboard controls.
 
 > ### User Guides
 > - **[Meta Quest 3 User Guide](docs/USER_GUIDE_QUEST3.md)** — Standalone Quest 3 setup, hand tracking & Left-Hand Pinch Quick Playback Menu, Quest Touch controls, SMB/Jellyfin/Local/Stream playback, and curved/flat WebView.
-> - **[Windows OpenXR (PCVR) User Guide](docs/USER_GUIDE_WINDOWS.md)** — Windows PCVR setup, supported controllers, 8K 60fps `libmpv` playback, Drive & Folder browser, SMB/Jellyfin/Stream playback, and troubleshooting.
+> - **[Windows OpenXR (PCVR) User Guide](docs/USER_GUIDE_WINDOWS.md)** — Windows PCVR setup, true 4K-per-eye GPU zero-copy, desktop window mouse/keyboard controls, supported controllers, Drive & Folder browser, SMB/Jellyfin/Stream playback, and troubleshooting.
 >
-> See **[Changelog.txt](Changelog.txt)** for full v1.2.0 release notes and download prebuilt binaries on the **[Releases](https://github.com/philpw99/PW-VR-Player/releases)** page.
+> See **[Changelog.txt](Changelog.txt)** for full **v1.3.0** release notes and download prebuilt binaries on the **[Releases](https://github.com/philpw99/PW-VR-Player/releases)** page.
 
 ---
 
@@ -53,7 +57,7 @@ Resizable in-VR browser with **Flat / Curve** surface toggle, address bar histor
 
 - **High-Clarity 8K OpenXR Video Rendering**
   - **Meta Quest 3:** Direct `OpenXRCompositionLayerQuad`, `OpenXRCompositionLayerCylinder`, and `OpenXRCompositionLayerEquirect` decoding at up to **8K** with 1.5× overall XR supersampling.
-  - **Windows OpenXR:** Native `libmpv` GDExtension with zero-copy **NVDEC / D3D11VA** hardware decode, double-buffered async `GL_BGRA` PBO readback, and direct Vulkan `Texture2DRD` multiview stereo shader for real-time **8K 60fps** playback.
+  - **Windows OpenXR:** Native `libmpv` GDExtension with **NVDEC / D3D11VA** hardware decode and **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing** (`VK_KHR_external_memory_win32` ↔ `GL_EXT_memory_object_win32`) for real-time **8K 60fps (true 4K per eye)** playback at `1.0` render multiplier, with automatic PBO fallback in non-XR mode.
   - **Projections & Modes:**
     - `Flat` → **Flat** / **Curve** (with `Full` 1:1 and `Half` 2:1 aspect options for Half-SBS/Half-TB 3D movies, plus adjustable `Size` and `Distance`).
     - `VR180` → **EquiRect** / **Fisheye**.
@@ -72,7 +76,7 @@ Resizable in-VR browser with **Flat / Curve** surface toggle, address bar histor
 - **VR Ergonomics, Controllers & Hand Tracking**
   - **Passthrough ON by default** (clears cleanly to passthrough when closing a video).
   - **Quest 3 Hand Tracking & Left-Hand Pinch Playback Menu:** Tracked hand visuals, single-hand pinch UI clicks, both-hand pinch to summon hidden main UI, plus a compact 3-row **Left-Hand Pinch Quick Playback Menu** (top tactile time seek bar; Prev / `-10s` / Play-Pause / `+30s` / Next in folder; Passthrough / Center / Show UI) operated directly with your right index finger.
-  - **Cross-Platform VR Controllers:** Supports Meta Touch, Pimax, Valve Index, HTC Vive, WMR, and KHR Simple Controller — `A/X` Play/Pause, `B/Y` Re-Center, thumbstick Left/Right seek (`-10s`/`+30s`), thumbstick Up/Down scroll, and vertical-only **Grip** drag for video pitch or UI/WebView height (saved across restarts).
+  - **Cross-Platform VR Controllers & Windows Desktop Control:** Supports Meta Touch, Pimax, Valve Index, HTC Vive, WMR, and KHR Simple Controller — `A/X` Play/Pause, `B/Y` Re-Center, thumbstick Left/Right seek (`-10s`/`+30s`), thumbstick Up/Down scroll, vertical-only **Grip** drag, **Previous / Next** folder buttons on the main UI, 5-second playback UI auto-hide, and 5-second Windows controller idle auto-hide. On Windows, the desktop window shows the full live main UI (no VR mirroring) with mouse priority, moving VR cursor, 5-second mouse-exit UI hide, and full keyboard shortcuts (`Left`/`Right`, `PgUp`/`Ctrl+Left`, `PgDn`/`Ctrl+Right`, `Up`/`Down`, `Esc`, `Home`).
 - **Multilingual UI**
   - Instant switching between **English**, **中文 (Chinese)**, and **Español (Spanish)**.
 
