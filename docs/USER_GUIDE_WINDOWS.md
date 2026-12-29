@@ -1,6 +1,6 @@
 # PW VR Player — Windows OpenXR (PCVR) User Guide
 
-Welcome to **PW VR Player** for **Windows OpenXR (PCVR)** (v1.2.0). Powered by **Godot 4.7 Vulkan**, **OpenXR**, and a native **libmpv** backend with zero-copy **NVDEC / D3D11VA** hardware decoding, PW VR Player plays up to **8K 60fps** flat, curved, 3D, VR180, and VR360 videos smoothly across Windows PCVR headsets.
+Welcome to **PW VR Player** for **Windows OpenXR (PCVR)** (v1.3.0). Powered by **Godot 4.7 Vulkan**, **OpenXR**, and a native **libmpv** backend with **NVDEC / D3D11VA** hardware decoding and **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing**, PW VR Player plays up to **8K 60fps (true 4K per eye)** flat, curved, 3D, VR180, and VR360 videos smoothly across Windows PCVR headsets.
 
 > Looking for the standalone headset version? See the **[Meta Quest 3 User Guide](USER_GUIDE_QUEST3.md)**.
 
@@ -16,7 +16,7 @@ Welcome to **PW VR Player** for **Windows OpenXR (PCVR)** (v1.2.0). Powered by *
 6. [Local Files Tab (Drive & Folder Browser)](#6-local-files-tab-drive--folder-browser)
 7. [Stream URL Tab](#7-stream-url-tab)
 8. [Automatic 3D / VR Filename Detection](#8-automatic-3d--vr-filename-detection)
-9. [Desktop Keyboard Shortcuts](#9-desktop-keyboard-shortcuts)
+9. [Desktop Window, Mouse & Keyboard Controls](#9-desktop-window-mouse--keyboard-controls)
 10. [Troubleshooting](#10-troubleshooting)
 
 ---
@@ -25,11 +25,11 @@ Welcome to **PW VR Player** for **Windows OpenXR (PCVR)** (v1.2.0). Powered by *
 
 ### Requirements
 - **OS:** Windows 10 / Windows 11 (64-bit)
-- **GPU:** Vulkan-capable GPU (NVIDIA RTX/GTX, AMD Radeon, or Intel Arc with hardware video decode — NVDEC / D3D11VA)
+- **GPU:** Vulkan-capable GPU (NVIDIA RTX/GTX, AMD Radeon, or Intel Arc with hardware video decode — NVDEC / D3D11VA — and external memory interop)
 - **OpenXR Runtime:** Any active Windows OpenXR runtime — **Pimax Play (Pimax OpenXR)**, **SteamVR**, **Meta Quest Link / Air Link**, **Virtual Desktop (VDXR)**, or **Windows Mixed Reality**
 
 ### Installation & Launch
-1. Download **`PW-VR-Player-v1.2.0-Windows-x64.zip`** from the [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) page.
+1. Download **`PW-VR-Player-v1.3.0-Windows-x64.zip`** from the [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) page.
 2. Extract the entire archive into a folder of your choice. Keep all bundled files together in the same folder:
    - `PWPlayer-Windows.exe`
    - `PWPlayer-Windows.pck`
@@ -37,7 +37,7 @@ Welcome to **PW VR Player** for **Windows OpenXR (PCVR)** (v1.2.0). Powered by *
    - `libmpv-2.dll`
    - `libgodotopenxrvendors.dll`
 3. Make sure your VR headset is connected and your preferred **OpenXR runtime** is set as active (for example in Pimax Play, SteamVR Settings → OpenXR, or Meta Quest Link).
-4. Run **`PWPlayer-Windows.exe`**. The control panel floats directly in front of you inside VR.
+4. Run **`PWPlayer-Windows.exe`**. The control panel floats directly in front of you inside VR, while the Windows desktop window displays the **full live main UI** (instead of a VR mirror) so you can also control playback with your mouse and keyboard.
 
 > [!NOTE]
 > The Android **WebView** tab is Quest-only and is intentionally omitted on Windows, where you can browse with any desktop browser and cast directly via **Jellyfin** or open streams via **Stream URL**.
@@ -62,6 +62,11 @@ All controls work identically on **both Left and Right VR controllers**:
 | **Thumbstick / Trackpad Up & Down** | UI visible | Smoothly **scrolls** the hovered list (Drives, Local Files, SMB files, Previous Servers, Jellyfin Activity, or Subtitle Picker). |
 | **Thumbstick / Trackpad Left & Right** | Video playback *(UI open or hidden)* | **Left** rewinds **−10 seconds**; **Right** skips forward **+30 seconds**. Hold to repeat. |
 
+### Automatic Controller & UI Visibility
+- **Controller Idle Auto-Hide (5 seconds):** While a video is playing, if neither controller moves or receives a button press for **5 seconds**, both controllers (meshes, laser rays, and pointer dots) disappear automatically for unobstructed viewing. Any controller movement or button press (or pausing/closing the video) brings them back immediately.
+- **Playback UI Auto-Hide (5 seconds):** After a video begins playback, if no controller button press occurs for **5 seconds**, the main UI hides automatically in VR. Any fresh button press during those 5 seconds cancels auto-hide so you can finish adjusting settings.
+- **Always Visible When Idle:** Whenever **no video is loaded**, the main UI always remains visible in VR on Windows.
+
 ---
 
 ## 3. Header Bar, Tabs & Footer
@@ -69,7 +74,7 @@ All controls work identically on **both Left and Right VR controllers**:
 ### Header Bar
 - **Media Info Badge** *(top-left)*: Shows `READY` / `BUFFERING`, or the video's resolution and codecs (e.g., `7680×3840 • HEVC • DTS`), plus the filename below it.
 - **Passthrough: ON / OFF**: Toggles between OpenXR passthrough (on supported runtimes) and the dark cinema void background (**OFF**).
-- **Close Video**: Stops playback, clears the video stage and subtitles, and returns cleanly to the background.
+- **Close Video**: Stops playback, clears the video stage and subtitles, and restores the main UI in VR. Automatically **greyed out and disabled** when no video is loaded.
 - **Re-Center**: Moves the video directly in front of your current gaze (including up/down tilt for seated or reclined viewing).
 - **Quit** *(red button)*: Cleanly shuts down the native `libmpv` decoder and exits.
 
@@ -86,12 +91,14 @@ All controls work identically on **both Left and Right VR controllers**:
 
 ![Player Tab](screenshots/01_player.png)
 
-### Hardware Decoding & 8K Playback
-- Uses **libmpv** with automatic zero-copy **NVDEC / D3D11VA** GPU decoding (`hwdec=nvdec,d3d11va,dxva2,auto-safe`), double-buffered async OpenGL PBO readback (`GL_BGRA`), and direct Vulkan `Texture2DRD` upload (`B8G8R8A8_SRGB`) for smooth real-time **8K 60fps** playback.
+### Hardware Decoding & True 4K-Per-Eye 8K Zero-Copy Playback
+- Uses **libmpv** with **NVDEC / D3D11VA** hardware GPU decoding (`hwdec=nvdec,d3d11va,dxva2,auto-safe`) and **true GPU-to-GPU zero-copy VRAM sharing** (`VK_KHR_external_memory_win32` ↔ `GL_EXT_memory_object_win32` + Godot `RenderingDevice.texture_create_from_extension`).
+- Supports up to **8192 px** total width (**true 4K per eye**, e.g. `3840×3840` or `4096×4096` per eye on 8K VR180 SBS) at 60fps with **zero CPU/PCIe copy**, automatically falling back to double-buffered async PBO (`4096` cap) in non-XR desktop preview mode.
+- Uses a **`1.0` OpenXR render target multiplier** on Windows so your PCVR runtime (Pimax Play, SteamVR, Virtual Desktop) controls supersampling directly without double-scaling.
 
 ### Timeline, Transport & Sound Track
 - **Timeline Seek Bar**: Drag or click anywhere to seek immediately.
-- **−10s** / **▶ Play / ⏸ Pause** / **+30s**: Core playback transport.
+- **⏮ Previous** / **−10s** / **▶ Play / ⏸ Pause** / **+30s** / **Next ⏭**: Core playback transport. **Previous** and **Next** cycle through videos in the current local or SMB folder.
 - **Loop: OFF / ON**: Toggle continuous video looping.
 - **Speed** *(next to Loop)*: Select `0.5x`, `1.0x`, `1.25x`, `1.5x`, or `2.0x`.
 - **Sound Track** *(always visible below transport)*: Switch audio tracks (`<Language> • <Codec> • <Channel Layout>`). Full FFmpeg/libmpv audio support including **DTS, DTS-HD, TrueHD, AC-3, E-AC-3, AAC, Opus, FLAC, ALAC, and WMA**.
@@ -175,23 +182,41 @@ You can always override any detected setting manually on the **Player** tab.
 
 ---
 
-## 9. Desktop Keyboard Shortcuts
+## 9. Desktop Window, Mouse & Keyboard Controls
 
-When running on Windows, these keyboard shortcuts are also available at any time:
+### Live Main UI Desktop Window (No VR Mirroring)
+On Windows, OpenXR renders exclusively to your headset while the desktop window (`1280×760`) displays the **full live main UI** (**Player**, **Network**, **Local Files**, and **Stream URL**) instead of a VR eye mirror.
+- **Full Mouse & Keyboard Control:** Click buttons, drag sliders, open dropdowns, scroll lists with the mouse wheel, and type directly into text inputs (SMB, Jellyfin, Stream URL) with your physical keyboard. Desktop mouse input automatically takes priority over active VR controllers so clicks never conflict.
+- **VR Mouse Cursor & Auto Show/Hide:**
+  - Moving your mouse **inside** the Windows desktop window automatically brings up the main UI in VR view and renders a crisp moving mouse cursor across the panel so you can operate it comfortably while wearing your headset.
+  - Moving your mouse **outside** the desktop window hides the cursor immediately and hides the main UI in VR after **5 seconds** while a video is loaded (when no video is loaded, the main UI stays visible in VR).
+
+### Desktop Keyboard Shortcuts
+
+When no text input box is focused, these keyboard shortcuts work at any time on Windows:
 
 | Key | Action |
 | :--- | :--- |
 | **`Space`** | Toggle Play / Pause |
+| **`Left`** / **`Right`** | **Backward (`−10s`)** / **Forward (`+30s`)** |
+| **`PgUp`** or **`Ctrl + Left`** | **Previous** video in folder |
+| **`PgDn`** or **`Ctrl + Right`** | **Next** video in folder |
+| **`Up`** / **`Down`** | Adjust **Subtitle Pos Y** (`+1°` / `−1°`, hold to move smoothly) |
+| **`Esc`** | **Close Video** |
+| **`Home`** | **Re-Center** video (or view if no video is loaded) |
 | **`R`** | Re-Center View |
-| **`H`** | Hide / Show UI Panel |
+| **`H`** | Hide / Show UI Panel *(while a video is loaded)* |
 | **`P`** | Toggle Passthrough / Dark Void |
+
+*(When a visible text input such as SMB, Jellyfin, or Stream URL is focused, keyboard keys type directly into that field without triggering shortcuts.)*
 
 ---
 
 ## 10. Troubleshooting
 
 - **Headset not detected / Desktop preview mode:** Make sure your VR headset is awake and your desired OpenXR runtime (Pimax Play, SteamVR, Quest Link, or Virtual Desktop) is set as the active Windows OpenXR runtime before launching `PWPlayer-Windows.exe`.
-- **Missing `libmpv-2.dll` error:** Ensure all files from `PW-VR-Player-v1.2.0-Windows-x64.zip` were extracted together into the same directory as `PWPlayer-Windows.exe`.
+- **Missing `libmpv-2.dll` error:** Ensure all files from `PW-VR-Player-v1.3.0-Windows-x64.zip` were extracted together into the same directory as `PWPlayer-Windows.exe`.
+- **Verify 8K Zero-Copy Mode:** When running with an active OpenXR headset, the diagnostic log prints `PWWinPlayer Vulkan-GL GPU zero-copy enabled (up to 8K / 4K per eye)`.
 - **SMB share fails to list shares by IP alone:** Some Windows/NAS servers disable `net view` share enumeration. Enter the share name directly in the Server field (for example `192.168.1.50/Movies`).
 - **Diagnostic Log:** Runtime OpenXR and playback logs are saved to:
   ```text
