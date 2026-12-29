@@ -4,7 +4,7 @@
 
 # PW VR Player — Windows OpenXR (PCVR) 用户指南
 
-欢迎使用 **Windows OpenXR (PCVR)** 版 **PW VR Player**（v1.3.0）—— 一款**超快、轻量级**且**无需 SteamVR** 的 VR 媒体播放器。基于 **Godot 4.7 Vulkan**、原生 **OpenXR** 与原生 **libmpv** 后端，支持 **NVDEC / D3D11VA** 硬件解码以及 **Vulkan–OpenGL GPU 到 GPU 真零拷贝显存共享**，绿色便携、秒级启动，可在各类 Windows PCVR 头显上流畅播放最高 **8K 60fps（单眼真 4K）** 的平面、曲面、3D、VR180、VR360 视频以及 `.jpg`/`.png` 图片。
+欢迎使用 **Windows OpenXR (PCVR)** 版 **PW VR Player**（v1.4.0）—— 一款**超快、轻量级**且**无需 SteamVR** 的 VR 媒体播放器。基于 **Godot 4.7 Vulkan**、原生 **OpenXR** 与原生 **libmpv** 后端，支持 **NVDEC / D3D11VA** 硬件解码以及 **Vulkan–OpenGL GPU 到 GPU 真零拷贝显存共享**，绿色便携、秒级启动，可在各类 Windows PCVR 头显上流畅播放最高 **8K 60fps（单眼真 4K）** 的平面、曲面、3D、VR180、VR360 视频以及 `.jpg`/`.png` 图片。
 
 > 想了解一体机版本？请参阅 **[Meta Quest 3 用户指南](USER_GUIDE_QUEST3_CN.md)**。
 
@@ -33,7 +33,7 @@
 - **OpenXR 运行时（无需 SteamVR）：** 直接支持任意原生 Windows OpenXR 运行时 — **Pimax Play（小派 OpenXR）**、**Meta Quest Link / Air Link**、**Virtual Desktop（VDXR）** 或 **Windows Mixed Reality**，**完全无需安装或启动 SteamVR**（同时兼容使用 **SteamVR** 的 Valve Index / HTC Vive 头显）
 
 ### 安装与启动
-1. 前往 [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) 页面下载 **`PW-VR-Player-v1.3.0-Windows-x64.zip`**。
+1. 前往 [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) 页面下载 **`PW-VR-Player-v1.4.0-Windows-x64.zip`**。
 2. 将绿色便携压缩包解压到任意目录（无需安装），确保以下文件保持在同一文件夹内：
    - `PWPlayer-Windows.exe`
    - `pw_win_player.windows.x86_64.dll`
@@ -220,7 +220,7 @@ Windows 版 **本地文件** 标签页提供高速双栏原生文件系统浏览
 ## 10. 常见问题排查
 
 - **未检测到头显 / 进入桌面预览模式：** 请在启动 `PWPlayer-Windows.exe` 之前确认 VR 头显已唤醒，并在 Pimax Play、SteamVR、Quest Link 或 Virtual Desktop 中将其设为当前活动的 Windows OpenXR 运行时。
-- **提示缺少 `libmpv-2.dll`：** 请确保已将 `PW-VR-Player-v1.3.0-Windows-x64.zip` 中的全部文件解压到 `PWPlayer-Windows.exe` 所在的同一目录下。
+- **提示缺少 `libmpv-2.dll`：** 请确保已将 `PW-VR-Player-v1.4.0-Windows-x64.zip` 中的全部文件解压到 `PWPlayer-Windows.exe` 所在的同一目录下。
 - **确认 8K GPU 真零拷贝已开启：** 在活动 OpenXR 头显下运行时，日志文件会记录 `PWWinPlayer Vulkan-GL GPU zero-copy enabled (up to 8K / 4K per eye)`。
 - **仅输入 IP 无法列出 SMB 共享目录：** 部分 Windows/NAS 关闭了 `net view` 共享枚举，请直接在服务器栏连同共享名一起输入（例如 `192.168.1.50/Movies`）。
 - **运行诊断日志路径：**

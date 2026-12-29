@@ -4,7 +4,7 @@
 
 # PW VR Player — Meta Quest 3 User Guide
 
-Welcome to **PW VR Player** for **Meta Quest 3** (v1.3.0). This guide covers installation, hand-tracking gestures (including the **Left-Hand Pinch Quick Playback Menu**), Quest Touch controller controls, every UI tab, Jellyfin Cast, SMB streaming, `.jpg`/`.png` image viewing, subtitles, and the built-in WebView browser.
+Welcome to **PW VR Player** for **Meta Quest 3** (v1.4.0). This guide covers installation, hand-tracking gestures (including the **Left-Hand Pinch Quick Playback Menu**), Quest Touch controller controls, every UI tab, Jellyfin Cast, SMB streaming, `.jpg`/`.png` image viewing, subtitles, and the built-in WebView browser.
 
 > Looking for the PCVR version? See the **[Windows OpenXR User Guide](USER_GUIDE_WINDOWS.md)**.
 
@@ -27,7 +27,7 @@ Welcome to **PW VR Player** for **Meta Quest 3** (v1.3.0). This guide covers ins
 
 ## 1. Installation & Quick Start
 
-1. Download **`PW-VR-Player-v1.3.0-Quest3.apk`** from the [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) page and sideload it onto your Meta Quest 3 (via SideQuest or `adb install -r PW-VR-Player-v1.3.0-Quest3.apk`).
+1. Download **`PW-VR-Player-v1.4.0-Quest3.apk`** from the [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) page and sideload it onto your Meta Quest 3 (via SideQuest or `adb install -r PW-VR-Player-v1.4.0-Quest3.apk`).
 2. Launch **PW VR Player** from **App Library → Unknown Sources**.
 3. By default, **Passthrough is ON** and the main control panel floats directly in front of you.
 4. Pick a media source from the top tab strip:

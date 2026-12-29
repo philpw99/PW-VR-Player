@@ -17,7 +17,7 @@
 > - **[Meta Quest 3 User Guide](docs/USER_GUIDE_QUEST3.md)** — Standalone Quest 3 setup, hand tracking & Left-Hand Pinch Quick Playback Menu, Quest Touch controls, SMB/Jellyfin/Local/Stream playback, and curved/flat WebView.
 > - **[Windows OpenXR (PCVR) User Guide](docs/USER_GUIDE_WINDOWS.md)** — Windows PCVR setup, true 4K-per-eye GPU zero-copy, desktop window mouse/keyboard controls, supported controllers, Drive & Folder browser, SMB/Jellyfin/Stream playback, and troubleshooting.
 >
-> See **[Changelog.txt](Changelog.txt)** for full **v1.3.0** release notes and download prebuilt binaries on the **[Releases](https://github.com/philpw99/PW-VR-Player/releases)** page.
+> See **[Changelog.txt](Changelog.txt)** for full **v1.4.0** release notes and download prebuilt binaries on the **[Releases](https://github.com/philpw99/PW-VR-Player/releases)** page.
 
 ---
 

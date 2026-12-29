@@ -1,6 +1,24 @@
 PW VR Player - Changelog
 ========================
 
+v1.4.0 (2026-12-29)
+-------------------
+DLNA Streaming (Windows & Meta Quest 3):
+- Added a DLNA sub-panel inside the Network tab (alongside SMB and Jellyfin) with automatic SSDP MediaServer discovery (WifiManager.MulticastLock + ACCESS_WIFI_STATE/CHANGE_WIFI_MULTICAST_STATE on Quest 3; per-interface UDP on Windows).
+- Added paginated UPnP ContentDirectory:Browse folder navigation with UP button, breadcrumb path, scroll restoration, and controller thumbstick scrolling.
+- Supports direct DLNA video & image playback, automatic DLNA external subtitle loading (CaptionInfoEx / text/srt resources), and Previous/Next folder cycling.
+
+Image Viewing & Show Images Toggle (Windows & Meta Quest 3):
+- Added .jpg/.jpeg/.png image viewing across Local Files, SMB, DLNA, and Stream URL with full VR projection & stereo support (Flat Full/Half, Curve, VR180 EquiRect/Fisheye, VR360, Mono/SBS/Top-Bottom, Swap Eyes).
+- Added a persistent "Show Images" toggle next to the UP button in Network (SMB & DLNA) and Local Files to switch immediately between showing images + videos or videos only (localized in English, Chinese, and Spanish).
+
+Meta Quest 3 Local Files Folder Browser:
+- Replaced "Scan Quest Storage" with a browsable File / Folder List + UP button (hybrid filesystem + MediaStore merge) and persistent folder/scroll position memory.
+
+Packaging & Documentation:
+- Embedded PWPlayer-Windows.pck directly inside PWPlayer-Windows.exe so no standalone .pck file is required on Windows.
+- Added Simplified Chinese README (README_CN.md) with Chinese UI screenshots and full Simplified Chinese user guides for Meta Quest 3 and Windows OpenXR.
+
 v1.3.0 (2026-12-29)
 -------------------
 Windows OpenXR — True 4K-Per-Eye GPU Zero-Copy:

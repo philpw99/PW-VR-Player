@@ -27,7 +27,7 @@
 
 ## 1. 安装与快速上手
 
-1. 前往 [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) 页面下载最新 **`PW-VR-Player-v1.3.0-Quest3.apk`**，并通过 SideQuest 或 `adb install -r PW-VR-Player-v1.3.0-Quest3.apk` 安装到 Meta Quest 3。
+1. 前往 [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) 页面下载最新 **`PW-VR-Player-v1.4.0-Quest3.apk`**，并通过 SideQuest 或 `adb install -r PW-VR-Player-v1.4.0-Quest3.apk` 安装到 Meta Quest 3。
 2. 在 Quest 3 的 **应用库 → 未知来源（Unknown Sources）** 中启动 **PW VR Player**。
 3. 启动后默认开启 **彩色透视（Passthrough）**，主控制面板会悬浮显示在你正前方。
 4. 在顶部标签栏选择片源（支持视频与 `.jpg`/`.png` 图片）：

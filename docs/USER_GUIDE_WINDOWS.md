@@ -4,7 +4,7 @@
 
 # PW VR Player — Windows OpenXR (PCVR) User Guide
 
-Welcome to **PW VR Player** for **Windows OpenXR (PCVR)** (v1.3.0) — a **superfast, lightweight** VR media player with **no SteamVR required**. Powered by **Godot 4.7 Vulkan**, native **OpenXR**, and a native **libmpv** backend with **NVDEC / D3D11VA** hardware decoding and **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing**, PW VR Player launches in seconds and plays up to **8K 60fps (true 4K per eye)** flat, curved, 3D, VR180, and VR360 videos and `.jpg`/`.png` images smoothly across Windows PCVR headsets.
+Welcome to **PW VR Player** for **Windows OpenXR (PCVR)** (v1.4.0) — a **superfast, lightweight** VR media player with **no SteamVR required**. Powered by **Godot 4.7 Vulkan**, native **OpenXR**, and a native **libmpv** backend with **NVDEC / D3D11VA** hardware decoding and **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing**, PW VR Player launches in seconds and plays up to **8K 60fps (true 4K per eye)** flat, curved, 3D, VR180, and VR360 videos and `.jpg`/`.png` images smoothly across Windows PCVR headsets.
 
 > Looking for the standalone headset version? See the **[Meta Quest 3 User Guide](USER_GUIDE_QUEST3.md)**.
 
@@ -33,7 +33,7 @@ Welcome to **PW VR Player** for **Windows OpenXR (PCVR)** (v1.3.0) — a **super
 - **OpenXR Runtime (No SteamVR Required):** Works directly with any native Windows OpenXR runtime — **Pimax Play (Pimax OpenXR)**, **Meta Quest Link / Air Link**, **Virtual Desktop (VDXR)**, or **Windows Mixed Reality** — with **no SteamVR needed** (and is also compatible with **SteamVR** if you use Valve Index or HTC Vive).
 
 ### Installation & Launch
-1. Download **`PW-VR-Player-v1.3.0-Windows-x64.zip`** from the [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) page.
+1. Download **`PW-VR-Player-v1.4.0-Windows-x64.zip`** from the [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) page.
 2. Extract the portable archive into any folder (no installer required). Keep the bundled files together in the same folder:
    - `PWPlayer-Windows.exe`
    - `pw_win_player.windows.x86_64.dll`
@@ -218,7 +218,7 @@ When no text input box is focused, these keyboard shortcuts work at any time on 
 ## 10. Troubleshooting
 
 - **Headset not detected / Desktop preview mode:** Make sure your VR headset is awake and your desired OpenXR runtime (Pimax Play, SteamVR, Quest Link, or Virtual Desktop) is set as the active Windows OpenXR runtime before launching `PWPlayer-Windows.exe`.
-- **Missing `libmpv-2.dll` error:** Ensure all files from `PW-VR-Player-v1.3.0-Windows-x64.zip` were extracted together into the same directory as `PWPlayer-Windows.exe`.
+- **Missing `libmpv-2.dll` error:** Ensure all files from `PW-VR-Player-v1.4.0-Windows-x64.zip` were extracted together into the same directory as `PWPlayer-Windows.exe`.
 - **Verify 8K Zero-Copy Mode:** When running with an active OpenXR headset, the diagnostic log prints `PWWinPlayer Vulkan-GL GPU zero-copy enabled (up to 8K / 4K per eye)`.
 - **SMB share fails to list shares by IP alone:** Some Windows/NAS servers disable `net view` share enumeration. Enter the share name directly in the Server field (for example `192.168.1.50/Movies`).
 - **Diagnostic Log:** Runtime OpenXR and playback logs are saved to:

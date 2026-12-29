@@ -17,7 +17,7 @@
 > - **[Meta Quest 3 用户指南](docs/USER_GUIDE_QUEST3_CN.md)** — Quest 3 独立安装配置、手势追踪与左手捏合快捷播放菜单、Touch 手柄操作、SMB/Jellyfin/本地目录与文件浏览/流媒体播放、`.jpg`/`.png` 图片浏览，以及曲面/平面 WebView 浏览器说明。
 > - **[Windows OpenXR (PCVR) 用户指南](docs/USER_GUIDE_WINDOWS_CN.md)** — Windows PCVR 配置、单眼 4K GPU 零拷贝渲染、桌面窗口鼠标/键盘控制、支持的手柄型号、本地磁盘与文件夹浏览、SMB/Jellyfin/流媒体播放、`.jpg`/`.png` 图片浏览与常见问题排查。
 >
-> 查看 **[Changelog.txt](Changelog.txt)** 获取 **v1.3.0** 完整更新日志，并在 **[Releases](https://github.com/philpw99/PW-VR-Player/releases)** 页面下载预编译安装包。
+> 查看 **[Changelog.txt](Changelog.txt)** 获取 **v1.4.0** 完整更新日志，并在 **[Releases](https://github.com/philpw99/PW-VR-Player/releases)** 页面下载预编译安装包。
 
 ---
 
