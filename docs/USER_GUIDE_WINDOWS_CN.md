@@ -4,7 +4,7 @@
 
 # PW VR Player — Windows OpenXR (PCVR) 用户指南
 
-欢迎使用 **Windows OpenXR (PCVR)** 版 **PW VR Player**（v1.3.0）。基于 **Godot 4.7 Vulkan**、**OpenXR** 与原生 **libmpv** 后端，支持 **NVDEC / D3D11VA** 硬件解码以及 **Vulkan–OpenGL GPU 到 GPU 真零拷贝显存共享**，可在各类 Windows PCVR 头显上流畅播放最高 **8K 60fps（单眼真 4K）** 的平面、曲面、3D、VR180、VR360 视频以及 `.jpg`/`.png` 图片。
+欢迎使用 **Windows OpenXR (PCVR)** 版 **PW VR Player**（v1.3.0）—— 一款**超快、轻量级**且**无需 SteamVR** 的 VR 媒体播放器。基于 **Godot 4.7 Vulkan**、原生 **OpenXR** 与原生 **libmpv** 后端，支持 **NVDEC / D3D11VA** 硬件解码以及 **Vulkan–OpenGL GPU 到 GPU 真零拷贝显存共享**，绿色便携、秒级启动，可在各类 Windows PCVR 头显上流畅播放最高 **8K 60fps（单眼真 4K）** 的平面、曲面、3D、VR180、VR360 视频以及 `.jpg`/`.png` 图片。
 
 > 想了解一体机版本？请参阅 **[Meta Quest 3 用户指南](USER_GUIDE_QUEST3_CN.md)**。
 
@@ -30,13 +30,12 @@
 ### 系统要求
 - **操作系统：** Windows 10 / Windows 11（64 位）
 - **显卡：** 支持 Vulkan 的独立/集成显卡（NVIDIA RTX/GTX、AMD Radeon 或 Intel Arc，支持 NVDEC / D3D11VA 硬件解码与外部显存共享）
-- **OpenXR 运行时：** 任意已激活的 Windows OpenXR 运行时 — **Pimax Play（小派 OpenXR）**、**SteamVR**、**Meta Quest Link / Air Link**、**Virtual Desktop（VDXR）** 或 **Windows Mixed Reality**
+- **OpenXR 运行时（无需 SteamVR）：** 直接支持任意原生 Windows OpenXR 运行时 — **Pimax Play（小派 OpenXR）**、**Meta Quest Link / Air Link**、**Virtual Desktop（VDXR）** 或 **Windows Mixed Reality**，**完全无需安装或启动 SteamVR**（同时兼容使用 **SteamVR** 的 Valve Index / HTC Vive 头显）
 
 ### 安装与启动
 1. 前往 [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) 页面下载 **`PW-VR-Player-v1.3.0-Windows-x64.zip`**。
-2. 将压缩包完整解压到任意目录，确保以下所有文件保持在同一文件夹内：
+2. 将绿色便携压缩包解压到任意目录（无需安装），确保以下文件保持在同一文件夹内：
    - `PWPlayer-Windows.exe`
-   - `PWPlayer-Windows.pck`
    - `pw_win_player.windows.x86_64.dll`
    - `libmpv-2.dll`
    - `libgodotopenxrvendors.dll`

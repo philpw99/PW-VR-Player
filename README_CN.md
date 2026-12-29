@@ -6,10 +6,12 @@
 <img width="456" height="456" alt="PW VR Player Logo" src="https://github.com/user-attachments/assets/bcf720f3-3873-4366-99dd-a68a562134d4" />
 </p>
 
-**PW VR Player** 是一款基于 **Godot 4.7** 开发的独立双平台 VR 视频播放器，支持 **Meta Quest 3（Android）** 与 **Windows OpenXR（PCVR）**。
+**PW VR Player** 是一款基于 **Godot 4.7** 开发的**超快、轻量级**独立双平台 VR 视频与图片播放器，支持 **Meta Quest 3（Android）** 与 **Windows OpenXR（PCVR）**，且**无需 SteamVR**。
 
-- **Meta Quest 3：** 直接通过 **OpenXR 合成层**（`Quad`、`Cylinder`、`Equirect`）实现最高 **8K** 清晰度渲染，由原生 Android 插件驱动，集成 **Media3 ExoPlayer**、**FFmpeg 音频软解**、**SMBJ（SMB2/SMB3）**、**Jellyfin WebSocket 投屏**、**手势追踪** 以及支持**平面/曲面切换的内置浏览器（WebView）**。
-- **Windows OpenXR（PCVR）：** 支持 **Pimax（小派）**、**SteamVR**、**Valve Index**、**HTC Vive**、**WMR** 及 **Quest Link / Virtual Desktop**，基于原生 **libmpv GDExtension**（`PWWinPlayer`），采用 **NVDEC / D3D11VA** 硬件解码与 **Vulkan–OpenGL GPU 到 GPU 真零拷贝显存共享**，实现流畅的 **8K 60fps（真单眼 4K）** 播放，同时 Windows 桌面窗口直接显示完整实时主界面（不镜像 VR 画面），支持完整鼠标与键盘控制。
+- **超快且轻量：** 绿色便携、无需安装、无后台驻留进程与冗余组件，秒级启动；全程硬件解码与极低 CPU/GPU 占用，即使播放 8K 60fps 视频也依然丝滑流畅。
+- **无需 SteamVR：** 直接对接原生 **OpenXR** 运行时 — 可直接在 **Pimax Play（小派 OpenXR）**、**Meta Quest Link / Air Link**、**Virtual Desktop（VDXR）** 或 **Windows Mixed Reality** 上运行，完全**不依赖 SteamVR**（若你习惯使用 SteamVR 同样兼容）；在 **Meta Quest 3** 上更是完全独立运行。
+- **Meta Quest 3：** 直接通过 **OpenXR 合成层**（`Quad`、`Cylinder`、`Equirect`）实现最高 **8K** 清晰度渲染，由原生 Android 插件驱动，集成 **Media3 ExoPlayer**、**FFmpeg 音频软解**、**SMBJ（SMB2/SMB3）**、**DLNA**、**Jellyfin WebSocket 投屏**、**手势追踪** 以及支持**平面/曲面切换的内置浏览器（WebView）**。
+- **Windows OpenXR（PCVR）：** 基于原生 **libmpv GDExtension**（`PWWinPlayer`），采用 **NVDEC / D3D11VA** 硬件解码与 **Vulkan–OpenGL GPU 到 GPU 真零拷贝显存共享**，支持 **Pimax（小派）**、**Quest Link / Virtual Desktop（VDXR）**、**WMR**、**Valve Index**、**HTC Vive** 及 **SteamVR**，实现流畅的 **8K 60fps（真单眼 4K）** 播放，同时 Windows 桌面窗口直接显示完整实时主界面（不镜像 VR 画面），支持完整鼠标与键盘控制。
 
 > ### 用户指南
 > - **[Meta Quest 3 用户指南](docs/USER_GUIDE_QUEST3_CN.md)** — Quest 3 独立安装配置、手势追踪与左手捏合快捷播放菜单、Touch 手柄操作、SMB/Jellyfin/本地目录与文件浏览/流媒体播放、`.jpg`/`.png` 图片浏览，以及曲面/平面 WebView 浏览器说明。
@@ -55,6 +57,9 @@
 
 ## 核心特性
 
+- **超快轻量 & 无需 SteamVR**
+  - **绿色便携、极速启动：** 无需繁琐安装程序，无后台常驻进程；Windows 端解压即用（单可执行文件内嵌资源 + 原生运行库），Quest 3 端仅需单个 APK。
+  - **原生 OpenXR 直连（免 SteamVR）：** 无需安装或启动 SteamVR，即可直接在 **Pimax OpenXR**、**Meta Quest Link / Air Link**、**Virtual Desktop（VDXR）** 与 **WMR** 上原生运行（同时兼容 Valve Index、HTC Vive 等 SteamVR 头显）。
 - **高清 8K OpenXR 视频渲染**
   - **Meta Quest 3：** 直接通过 `OpenXRCompositionLayerQuad`、`OpenXRCompositionLayerCylinder` 与 `OpenXRCompositionLayerEquirect` 硬件直通渲染，最高支持 **8K** 视频与 1.5× 全局 XR 超采样。
   - **Windows OpenXR：** 原生 `libmpv` GDExtension 驱动，结合 **NVDEC / D3D11VA** 硬件解码与 **Vulkan–OpenGL GPU 到 GPU 真零拷贝显存共享**（`VK_KHR_external_memory_win32` ↔ `GL_EXT_memory_object_win32`），以 `1.0` 渲染倍率流畅输出 **8K 60fps（单眼真 4K）**，非 XR 模式下自动回退至异步 PBO 管线。

@@ -6,10 +6,12 @@
 <img width="456" height="456" alt="PW VR Player Logo" src="https://github.com/user-attachments/assets/bcf720f3-3873-4366-99dd-a68a562134d4" />
 </p>
 
-**PW VR Player** is a standalone, dual-platform VR video player for **Meta Quest 3 (Android)** and **Windows OpenXR (PCVR)** built with **Godot 4.7**.
+**PW VR Player** is a **superfast, lightweight**, standalone dual-platform VR video & image player for **Meta Quest 3 (Android)** and **Windows OpenXR (PCVR)** built with **Godot 4.7** — with **no SteamVR required**.
 
-- **Meta Quest 3:** Direct **OpenXR Composition Layers** (`Quad`, `Cylinder`, `Equirect`) at up to **8K** resolution, powered by a custom native Android plugin with **Media3 ExoPlayer**, **FFmpeg audio decoding**, **SMBJ (SMB2/SMB3)**, **Jellyfin WebSocket Cast**, **hand tracking**, and a **Flat/Curved WebView** browser.
-- **Windows OpenXR (PCVR):** Supports **Pimax**, **SteamVR**, **Valve Index**, **HTC Vive**, **WMR**, and **Quest Link / Virtual Desktop**, powered by a native **libmpv GDExtension** (`PWWinPlayer`) with **NVDEC / D3D11VA** hardware decoding and **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing** for smooth **8K 60fps (true 4K per eye)** playback, plus a live non-mirrored desktop UI window with full mouse & keyboard controls.
+- **Superfast & Lightweight:** Launches in seconds with a minimal, portable footprint (no installer, no background services, no bloat), direct hardware decoding, and ultra-low CPU/GPU overhead so your system stays cool and responsive even during 8K 60fps playback.
+- **No SteamVR Required:** Talks directly to native **OpenXR** runtimes — launch straight into **Pimax OpenXR (Pimax Play)**, **Meta Quest Link / Air Link**, **Virtual Desktop (VDXR)**, or **Windows Mixed Reality** without installing or running SteamVR (and also works with SteamVR if you prefer), or run completely standalone on **Meta Quest 3**.
+- **Meta Quest 3:** Direct **OpenXR Composition Layers** (`Quad`, `Cylinder`, `Equirect`) at up to **8K** resolution, powered by a custom native Android plugin with **Media3 ExoPlayer**, **FFmpeg audio decoding**, **SMBJ (SMB2/SMB3)**, **DLNA**, **Jellyfin WebSocket Cast**, **hand tracking**, and a **Flat/Curved WebView** browser.
+- **Windows OpenXR (PCVR):** Native **libmpv GDExtension** (`PWWinPlayer`) with **NVDEC / D3D11VA** hardware decoding and **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing** for smooth **8K 60fps (true 4K per eye)** playback across **Pimax**, **Meta Quest Link**, **Virtual Desktop (VDXR)**, **WMR**, **Valve Index**, and **HTC Vive**, plus a live non-mirrored desktop UI window with full mouse & keyboard controls.
 
 > ### User Guides
 > - **[Meta Quest 3 User Guide](docs/USER_GUIDE_QUEST3.md)** — Standalone Quest 3 setup, hand tracking & Left-Hand Pinch Quick Playback Menu, Quest Touch controls, SMB/Jellyfin/Local/Stream playback, and curved/flat WebView.
@@ -55,6 +57,9 @@ Resizable in-VR browser with **Flat / Curve** surface toggle, address bar histor
 
 ## Main Features
 
+- **Superfast, Lightweight & No SteamVR Required**
+  - **Portable & Instant Launch:** Zero installation or bloated background services — unpack and run on Windows (embedded single executable + native runtime DLLs) or sideload a single APK on Meta Quest 3.
+  - **Native OpenXR Without SteamVR:** Runs directly on **Pimax OpenXR**, **Meta Quest Link / Air Link**, **Virtual Desktop (VDXR)**, and **WMR** with **no SteamVR required** (while still supporting SteamVR headsets such as Valve Index and HTC Vive).
 - **High-Clarity 8K OpenXR Video Rendering**
   - **Meta Quest 3:** Direct `OpenXRCompositionLayerQuad`, `OpenXRCompositionLayerCylinder`, and `OpenXRCompositionLayerEquirect` decoding at up to **8K** with 1.5× overall XR supersampling.
   - **Windows OpenXR:** Native `libmpv` GDExtension with **NVDEC / D3D11VA** hardware decode and **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing** (`VK_KHR_external_memory_win32` ↔ `GL_EXT_memory_object_win32`) for real-time **8K 60fps (true 4K per eye)** playback at `1.0` render multiplier, with automatic PBO fallback in non-XR mode.

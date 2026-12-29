@@ -4,7 +4,7 @@
 
 # PW VR Player — Windows OpenXR (PCVR) User Guide
 
-Welcome to **PW VR Player** for **Windows OpenXR (PCVR)** (v1.3.0). Powered by **Godot 4.7 Vulkan**, **OpenXR**, and a native **libmpv** backend with **NVDEC / D3D11VA** hardware decoding and **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing**, PW VR Player plays up to **8K 60fps (true 4K per eye)** flat, curved, 3D, VR180, and VR360 videos smoothly across Windows PCVR headsets.
+Welcome to **PW VR Player** for **Windows OpenXR (PCVR)** (v1.3.0) — a **superfast, lightweight** VR media player with **no SteamVR required**. Powered by **Godot 4.7 Vulkan**, native **OpenXR**, and a native **libmpv** backend with **NVDEC / D3D11VA** hardware decoding and **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing**, PW VR Player launches in seconds and plays up to **8K 60fps (true 4K per eye)** flat, curved, 3D, VR180, and VR360 videos and `.jpg`/`.png` images smoothly across Windows PCVR headsets.
 
 > Looking for the standalone headset version? See the **[Meta Quest 3 User Guide](USER_GUIDE_QUEST3.md)**.
 
@@ -30,13 +30,12 @@ Welcome to **PW VR Player** for **Windows OpenXR (PCVR)** (v1.3.0). Powered by *
 ### Requirements
 - **OS:** Windows 10 / Windows 11 (64-bit)
 - **GPU:** Vulkan-capable GPU (NVIDIA RTX/GTX, AMD Radeon, or Intel Arc with hardware video decode — NVDEC / D3D11VA — and external memory interop)
-- **OpenXR Runtime:** Any active Windows OpenXR runtime — **Pimax Play (Pimax OpenXR)**, **SteamVR**, **Meta Quest Link / Air Link**, **Virtual Desktop (VDXR)**, or **Windows Mixed Reality**
+- **OpenXR Runtime (No SteamVR Required):** Works directly with any native Windows OpenXR runtime — **Pimax Play (Pimax OpenXR)**, **Meta Quest Link / Air Link**, **Virtual Desktop (VDXR)**, or **Windows Mixed Reality** — with **no SteamVR needed** (and is also compatible with **SteamVR** if you use Valve Index or HTC Vive).
 
 ### Installation & Launch
 1. Download **`PW-VR-Player-v1.3.0-Windows-x64.zip`** from the [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) page.
-2. Extract the entire archive into a folder of your choice. Keep all bundled files together in the same folder:
+2. Extract the portable archive into any folder (no installer required). Keep the bundled files together in the same folder:
    - `PWPlayer-Windows.exe`
-   - `PWPlayer-Windows.pck`
    - `pw_win_player.windows.x86_64.dll`
    - `libmpv-2.dll`
    - `libgodotopenxrvendors.dll`
