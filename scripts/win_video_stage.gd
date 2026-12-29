@@ -73,7 +73,7 @@ func _build_shader_material() -> void:
 	sh.code = """shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_opaque;
 
-uniform sampler2D video_tex : source_color, filter_linear, repeat_disable;
+uniform sampler2D video_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform int stereo_mode = 0;
 uniform bool swap_eyes = false;
 uniform bool fisheye_mode = false;
@@ -347,6 +347,21 @@ func update_frame(w: int, h: int, bgra_bytes: PackedByteArray) -> void:
 			_mat.set_shader_parameter("bgra_swizzle", true)
 	else:
 		_tex.update(img)
+
+func set_static_image(img: Image) -> bool:
+	if img == null or img.is_empty():
+		return false
+	_free_zc_textures()
+	_free_rd_texture()
+	if not img.has_mipmaps():
+		img.generate_mipmaps()
+	_tex_w = img.get_width()
+	_tex_h = img.get_height()
+	_tex = ImageTexture.create_from_image(img)
+	if _mat:
+		_mat.set_shader_parameter("video_tex", _tex)
+		_mat.set_shader_parameter("bgra_swizzle", false)
+	return true
 
 func clear_frame() -> void:
 	_free_zc_textures()

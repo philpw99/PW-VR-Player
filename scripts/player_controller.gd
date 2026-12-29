@@ -187,6 +187,10 @@ var _loading_jellyfin_item: bool = false
 # Windows OpenXR native libmpv backend (used when running on Windows instead of Android ExoPlayer)
 var _win_player: Object = null
 var _win_stage: WinVideoStageScript = null
+var _image_stage: WinVideoStageScript = null
+var _viewing_image: bool = false
+var _image_req_id: int = 0
+var _image_http: HTTPRequest = null
 var _win_last_frame_seq: int = 0
 var _win_last_state: String = "idle"
 var _win_last_playing: bool = false
@@ -201,6 +205,8 @@ var _win_smb_req_id: int = 0
 var _win_sub_req_id: int = 0
 var _win_local_dir_req_id: int = 0
 var _win_local_scan_busy: bool = false
+var _pending_android_local_dir: String = ""
+var _has_pending_android_local_dir: bool = false
 var _win_bg_tasks: Array[int] = []
 var _win_cancel_flag: Array = [false]
 
@@ -434,6 +440,7 @@ func _init_exo_plugin() -> void:
 		_exo_plugin.connect("is_playing_changed", _on_is_playing_changed)
 		_exo_plugin.connect("player_error", _on_player_error)
 		_exo_plugin.connect("media_list_ready", _on_media_list_ready)
+		_exo_plugin.connect("local_dir_list_ready", _on_android_local_dir_ready)
 		_exo_plugin.connect("smb_list_ready", _on_smb_list_ready)
 		_exo_plugin.connect("smb_sub_list_ready", _on_smb_sub_list_ready)
 		_exo_plugin.connect("smb_sub_loaded", _on_smb_sub_loaded)
@@ -445,11 +452,12 @@ func _init_exo_plugin() -> void:
 		_exo_plugin.connect("audio_tracks_changed", _on_audio_tracks_changed)
 		_exo_plugin.connect("webview_url_changed", _on_webview_url_changed)
 		_exo_plugin.connect("webview_video_link_clicked", _on_webview_video_link_clicked)
+		_exo_plugin.connect("image_ready", _on_android_image_ready)
 		_exo_plugin.connect("permission_result", _on_permission_result)
 		print("PWExoPlayer native Android plugin ready")
 		status_message.emit("Hardware ExoPlayer ready — pick a local video or enter a stream URL")
 		if _exo_plugin.hasStoragePermission():
-			_exo_plugin.scanLocalVideos()
+			_exo_plugin.listLocalDirectory("")
 	else:
 		print("PWExoPlayer singleton not available (non-Android environment)")
 
@@ -495,7 +503,7 @@ func _get_active_is_playing() -> bool:
 	return false
 
 func _poll_win_player() -> void:
-	if _win_player == null:
+	if _win_player == null or _viewing_image:
 		return
 	var err_msg: String = _win_player.call("pop_error")
 	if not err_msg.is_empty():
@@ -565,6 +573,8 @@ func _exit_tree() -> void:
 	_win_bg_tasks.clear()
 	if _win_stage != null:
 		_win_stage.clear_frame()
+	if _image_stage != null:
+		_image_stage.clear_frame()
 	if _win_player != null:
 		_win_player.call("shutdown")
 		_win_player = null
@@ -602,14 +612,14 @@ func _process(delta: float) -> void:
 	if _win_player != null:
 		_poll_win_player()
 
-	if _ui_auto_hide_armed and _has_video_loaded and is_playing and playback_state == "ready":
+	if _ui_auto_hide_armed and _has_video_loaded and (is_playing or _viewing_image) and playback_state == "ready":
 		_ui_auto_hide_armed = false
 		if ui_anchor != null and ui_anchor.visible and not _webview_open:
 			_ui_auto_hide_countdown_active = true
 			_ui_auto_hide_elapsed = 0.0
 
 	if _ui_auto_hide_countdown_active:
-		if not _has_video_loaded or not is_playing or _webview_open or ui_anchor == null or not ui_anchor.visible:
+		if not _has_video_loaded or not (is_playing or _viewing_image) or _webview_open or ui_anchor == null or not ui_anchor.visible:
 			_cancel_ui_auto_hide()
 		else:
 			_ui_auto_hide_elapsed += delta
@@ -669,9 +679,12 @@ func _apply_projection_visibility() -> void:
 		if layer:
 			layer.visible = false
 
-	if _win_stage != null:
+	if _win_stage != null or _viewing_image:
 		_apply_screen_transform()
 		return
+
+	if _image_stage != null:
+		_image_stage.hide_all()
 
 	var pair := _get_active_layer_pair()
 	var left_layer: OpenXRCompositionLayer = pair[0]
@@ -746,7 +759,7 @@ func _apply_screen_transform() -> void:
 			eff_h *= 2.0
 		else:
 			eff_w *= 2.0
-	var aspect := clampf(eff_w / eff_h, 0.5, 4.0)
+	var aspect := clampf(eff_w / eff_h, 0.35, 4.0)
 
 	# Flat Quad screen sizing
 	var quad_w := 3.6 * screen_scale
@@ -791,6 +804,20 @@ func _apply_screen_transform() -> void:
 			cyl_angle,
 			aspect
 		)
+	if _image_stage != null:
+		_image_stage.configure(
+			_has_video_loaded and _viewing_image,
+			projection_mode,
+			flat_sub_mode,
+			vr180_sub_mode,
+			stereo_mode,
+			swap_eyes,
+			Vector2(quad_w, quad_h),
+			screen_distance,
+			cyl_radius,
+			cyl_angle,
+			aspect
+		)
 
 func _bind_active_surfaces(force: bool) -> void:
 	if _exo_plugin == null or _exo_java_class == null:
@@ -815,6 +842,115 @@ func _bind_active_surfaces(force: bool) -> void:
 	# Keep retrying in _process if stereo mode is active and right_surf isn't ready yet.
 	_surfaces_bound = (stereo_mode == StereoMode.MONO) or (right_surf != null)
 
+static func is_image_path(path_or_name: String) -> bool:
+	return WinMediaBridgeScript.is_image_file(path_or_name)
+
+func _get_image_stage() -> WinVideoStageScript:
+	if _win_stage != null:
+		return _win_stage
+	if _image_stage == null:
+		_image_stage = WinVideoStageScript.new()
+		_image_stage.name = "StaticImageStage"
+		if video_stage:
+			video_stage.add_child(_image_stage)
+		else:
+			add_child(_image_stage)
+	return _image_stage
+
+func _cancel_active_image_mode() -> void:
+	_viewing_image = false
+	_image_req_id += 1
+	if _image_http != null:
+		_image_http.cancel_request()
+	if _image_stage != null:
+		_image_stage.clear_frame()
+
+func _begin_image_load_common() -> int:
+	_viewing_image = true
+	_image_req_id += 1
+	if _image_http != null:
+		_image_http.cancel_request()
+	if _win_player != null:
+		_win_player.call("close_video")
+	is_playing = false
+	playback_state = "buffering"
+	state_updated.emit("buffering", false)
+	return _image_req_id
+
+func _load_image_from_path_async(req_id: int, path: String) -> void:
+	var max_dim := 8192 if OS.get_name() == "Windows" else 4096
+	_win_run_bg(func():
+		var res := WinMediaBridgeScript.load_image_from_path(path, max_dim, _win_cancel_flag)
+		if not bool(_win_cancel_flag[0]):
+			call_deferred("_on_static_image_loaded", req_id, res)
+	)
+
+func _fetch_remote_image_async(req_id: int, url: String) -> void:
+	if _image_http == null:
+		_image_http = HTTPRequest.new()
+		_image_http.name = "ImageHTTPRequest"
+		_image_http.timeout = 20.0
+		add_child(_image_http)
+		_image_http.request_completed.connect(_on_remote_image_http_completed)
+	_image_http.set_meta("req_id", req_id)
+	_image_http.set_meta("ext", url.split("?")[0].get_extension())
+	_image_http.cancel_request()
+	var err := _image_http.request(url)
+	if err != OK:
+		_on_static_image_loaded(req_id, {"ok": false, "error": "Failed to fetch image URL (err=%d)" % err})
+
+func _on_remote_image_http_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	var req_id := int(_image_http.get_meta("req_id", -1))
+	var ext := str(_image_http.get_meta("ext", ""))
+	if req_id != _image_req_id or not _viewing_image:
+		return
+	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
+		_on_static_image_loaded(req_id, {"ok": false, "error": "Image HTTP error (%d)" % response_code})
+		return
+	var max_dim := 8192 if OS.get_name() == "Windows" else 4096
+	_win_run_bg(func():
+		var res := WinMediaBridgeScript.decode_image_bytes(body, ext, max_dim)
+		if not bool(_win_cancel_flag[0]):
+			call_deferred("_on_static_image_loaded", req_id, res)
+	)
+
+func _on_android_image_ready(cache_path: String, _ext: String, err_msg: String) -> void:
+	if not _viewing_image or not _has_video_loaded:
+		return
+	var req_id := _image_req_id
+	if not err_msg.is_empty() or cache_path.is_empty():
+		_on_static_image_loaded(req_id, {"ok": false, "error": err_msg if not err_msg.is_empty() else "Image load failed"})
+		return
+	_load_image_from_path_async(req_id, cache_path)
+
+func _on_static_image_loaded(req_id: int, res: Dictionary) -> void:
+	if req_id != _image_req_id or not _viewing_image or not _has_video_loaded:
+		return
+	if not bool(res.get("ok", false)):
+		_on_player_error(str(res.get("error", "Failed to load image")))
+		playback_state = "idle"
+		state_updated.emit("idle", false)
+		return
+	var img: Image = res["image"]
+	var stage := _get_image_stage()
+	if stage == null or not stage.set_static_image(img):
+		_on_player_error("Failed to create image texture")
+		return
+	video_width = int(res.get("width", img.get_width()))
+	video_height = int(res.get("height", img.get_height()))
+	video_codec = str(res.get("format", "IMG"))
+	audio_codec = ""
+	is_playing = false
+	playback_state = "ready"
+	_apply_projection_visibility()
+	video_info_updated.emit(current_title, video_width, video_height)
+	codec_info_updated.emit(video_codec, audio_codec)
+	state_updated.emit("ready", false)
+	timeline_updated.emit(0, 0, false)
+	if vr_ui and vr_ui.has_method("update_timeline"):
+		vr_ui.update_timeline(0, 0, false)
+	status_message.emit(_tr("status_ready", [current_title]))
+
 func load_video(path_or_url: String, display_name: String = "") -> void:
 	if not _loading_jellyfin_item:
 		_stop_jellyfin_session()
@@ -829,6 +965,19 @@ func load_video(path_or_url: String, display_name: String = "") -> void:
 	_arm_ui_auto_hide()
 	current_title = display_name if not display_name.is_empty() else path_or_url.get_file()
 	_auto_detect_format(current_title)
+	if is_image_path(current_title) or is_image_path(path_or_url):
+		var req_id := _begin_image_load_common()
+		if _exo_plugin:
+			_exo_plugin.closeVideo()
+		_apply_projection_visibility()
+		video_info_updated.emit(current_title, 0, 0)
+		status_message.emit("Loading image: " + current_title)
+		if path_or_url.begins_with("http://") or path_or_url.begins_with("https://"):
+			_fetch_remote_image_async(req_id, path_or_url)
+		else:
+			_load_image_from_path_async(req_id, path_or_url)
+		return
+	_cancel_active_image_mode()
 	_apply_projection_visibility()
 	video_info_updated.emit(current_title, video_width, video_height)
 	status_message.emit("Loading: " + current_title)
@@ -856,6 +1005,18 @@ func load_local_video(uri_or_path: String, display_name: String = "", file_path:
 	_arm_ui_auto_hide()
 	current_title = display_name if not display_name.is_empty() else uri_or_path.get_file()
 	_auto_detect_format(current_title)
+	var target_path := file_path if not file_path.is_empty() else uri_or_path
+	if is_image_path(current_title) or is_image_path(target_path):
+		var req_id := _begin_image_load_common()
+		_apply_projection_visibility()
+		video_info_updated.emit(current_title, 0, 0)
+		status_message.emit("Loading image: " + current_title)
+		if _exo_plugin:
+			_exo_plugin.loadLocalImage(uri_or_path, file_path)
+		else:
+			_load_image_from_path_async(req_id, target_path)
+		return
+	_cancel_active_image_mode()
 	_apply_projection_visibility()
 	video_info_updated.emit(current_title, video_width, video_height)
 	status_message.emit("Loading local video: " + current_title)
@@ -866,7 +1027,6 @@ func load_local_video(uri_or_path: String, display_name: String = "", file_path:
 		_bind_active_surfaces(true)
 		_exo_plugin.loadLocalVideo(uri_or_path, file_path, rel_folder, current_title)
 	elif _win_player:
-		var target_path := file_path if not file_path.is_empty() else uri_or_path
 		_win_player.call("open_uri", target_path)
 		_try_auto_load_win_subtitle(target_path)
 	else:
@@ -949,6 +1109,7 @@ func set_swap_eyes(swap: bool) -> void:
 
 func close_video() -> void:
 	_cancel_ui_auto_hide()
+	_cancel_active_image_mode()
 	_stop_jellyfin_session()
 	_clear_active_smb_info()
 	_clear_active_local_info()
@@ -992,12 +1153,16 @@ func set_screen_distance(val: float) -> void:
 	player_controls_synced.emit()
 
 func toggle_play_pause() -> void:
+	if _viewing_image:
+		return
 	if _exo_plugin:
 		_exo_plugin.togglePlayPause()
 	elif _win_player:
 		_win_player.call("toggle_play_pause")
 
 func seek_relative(delta_ms: int) -> void:
+	if _viewing_image:
+		return
 	if _exo_plugin:
 		var target := maxi(0, _exo_plugin.getPositionMs() + delta_ms)
 		_exo_plugin.seekTo(target)
@@ -1006,6 +1171,8 @@ func seek_relative(delta_ms: int) -> void:
 		_win_player.call("seek_to", target)
 
 func seek_to_ms(pos_ms: int) -> void:
+	if _viewing_image:
+		return
 	if _exo_plugin:
 		_exo_plugin.seekTo(maxi(0, pos_ms))
 	elif _win_player:
@@ -1039,6 +1206,15 @@ func get_local_drives() -> Array:
 	return []
 
 func list_local_dir(dir_path: String) -> void:
+	if _exo_plugin != null:
+		if not _exo_plugin.hasStoragePermission():
+			_pending_android_local_dir = dir_path
+			_has_pending_android_local_dir = true
+			status_message.emit(_tr("status_req_perm"))
+			_exo_plugin.requestStoragePermission()
+		else:
+			_exo_plugin.listLocalDirectory(dir_path)
+		return
 	if OS.get_name() != "Windows":
 		return
 	_win_local_dir_req_id += 1
@@ -1048,6 +1224,18 @@ func list_local_dir(dir_path: String) -> void:
 		if not bool(_win_cancel_flag[0]):
 			call_deferred("_on_win_local_dir_done", req_id, res)
 	)
+
+func _on_android_local_dir_ready(json_str: String) -> void:
+	var parsed = JSON.parse_string(json_str)
+	if parsed is Dictionary:
+		local_dir_list_received.emit(parsed)
+		if bool(parsed.get("ok", false)):
+			var items: Array = parsed.get("items", [])
+			status_message.emit("%s: %d item(s)" % [str(parsed.get("display_dir", "")), items.size()])
+		else:
+			status_message.emit(str(parsed.get("error", "Cannot open folder")))
+	else:
+		local_dir_list_received.emit({"ok": false, "error": "Invalid directory listing response"})
 
 func _on_win_local_dir_done(req_id: int, res: Dictionary) -> void:
 	if req_id != _win_local_dir_req_id:
@@ -1894,7 +2082,12 @@ func _on_player_error(msg: String) -> void:
 func _on_permission_result(granted: bool) -> void:
 	if granted:
 		status_message.emit(_tr("status_perm_granted"))
+		if _has_pending_android_local_dir and _exo_plugin != null:
+			var target := _pending_android_local_dir
+			_has_pending_android_local_dir = false
+			_exo_plugin.listLocalDirectory(target)
 	else:
+		_has_pending_android_local_dir = false
 		status_message.emit(_tr("status_perm_denied"))
 
 func _on_win_local_scan_done(items: Array) -> void:
@@ -1960,6 +2153,20 @@ func smb_play(server_input: String, username: String, password: String, share: S
 	_arm_ui_auto_hide()
 	current_title = display_name if not display_name.is_empty() else rel_path.get_file()
 	_auto_detect_format(current_title)
+	if is_image_path(current_title) or is_image_path(rel_path):
+		var req_id := _begin_image_load_common()
+		_apply_projection_visibility()
+		video_info_updated.emit(current_title, 0, 0)
+		status_message.emit("Loading SMB image: " + current_title)
+		if _exo_plugin:
+			_exo_plugin.smbLoadImage(server_input, username, password, share, rel_path)
+		elif OS.get_name() == "Windows":
+			var unc := WinMediaBridgeScript.build_unc_path(server_input, share, rel_path)
+			_load_image_from_path_async(req_id, unc)
+		else:
+			status_message.emit("Desktop preview cannot load SMB image.")
+		return
+	_cancel_active_image_mode()
 	_apply_projection_visibility()
 	video_info_updated.emit(current_title, video_width, video_height)
 	status_message.emit("Loading SMB video: " + current_title)

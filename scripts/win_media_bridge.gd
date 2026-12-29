@@ -8,13 +8,73 @@ const VIDEO_EXTS := [
 	"mp4", "m4v", "mkv", "mov", "webm", "avi",
 	"ts", "m2ts", "mts", "flv", "wmv", "3gp", "mpg", "mpeg", "ogv"
 ]
+const IMAGE_EXTS := ["jpg", "jpeg", "png"]
 const SUB_EXTS := ["srt", "ass", "ssa", "vtt"]
 
 static func _is_video_file(name: String) -> bool:
 	return name.get_extension().to_lower() in VIDEO_EXTS
 
+static func is_image_file(name: String) -> bool:
+	var clean := name.split("?")[0].split("#")[0]
+	return clean.get_extension().to_lower() in IMAGE_EXTS
+
+static func _is_media_file(name: String) -> bool:
+	return _is_video_file(name) or is_image_file(name)
+
 static func _is_sub_file(name: String) -> bool:
 	return name.get_extension().to_lower() in SUB_EXTS
+
+static func decode_image_bytes(bytes: PackedByteArray, ext_hint: String = "", max_dim: int = 8192) -> Dictionary:
+	if bytes.is_empty():
+		return {"ok": false, "error": "Empty image data"}
+	var ext := ext_hint.strip_edges().to_lower()
+	var img := Image.new()
+	var err := ERR_FILE_UNRECOGNIZED
+	var fmt := "IMG"
+	var is_png_magic := bytes.size() >= 8 and bytes[0] == 0x89 and bytes[1] == 0x50 and bytes[2] == 0x4E and bytes[3] == 0x47
+	var is_jpg_magic := bytes.size() >= 3 and bytes[0] == 0xFF and bytes[1] == 0xD8 and bytes[2] == 0xFF
+	if is_png_magic or ext == "png":
+		err = img.load_png_from_buffer(bytes)
+		fmt = "PNG"
+	if err != OK and (is_jpg_magic or ext == "jpg" or ext == "jpeg"):
+		err = img.load_jpg_from_buffer(bytes)
+		fmt = "JPG"
+	if err != OK:
+		err = img.load_png_from_buffer(bytes)
+		if err == OK:
+			fmt = "PNG"
+		else:
+			err = img.load_jpg_from_buffer(bytes)
+			if err == OK:
+				fmt = "JPG"
+	if err != OK or img.is_empty():
+		return {"ok": false, "error": "Unsupported or corrupted image file"}
+	var w := img.get_width()
+	var h := img.get_height()
+	if max_dim > 0 and maxi(w, h) > max_dim:
+		var sc := float(max_dim) / float(maxi(w, h))
+		var tw := maxi(2, int(round(w * sc)))
+		var th := maxi(2, int(round(h * sc)))
+		img.resize(tw, th, Image.INTERPOLATE_LANCZOS)
+		w = tw
+		h = th
+	if img.get_format() != Image.FORMAT_RGBA8 and img.get_format() != Image.FORMAT_RGB8:
+		img.convert(Image.FORMAT_RGBA8)
+	return {"ok": true, "image": img, "width": w, "height": h, "format": fmt}
+
+static func load_image_from_path(path: String, max_dim: int = 8192, cancel_flag: Array = []) -> Dictionary:
+	if path.is_empty():
+		return {"ok": false, "error": "Empty image path"}
+	if path.begins_with("\\\\"):
+		var unc_host := _extract_unc_host(path)
+		if not unc_host.is_empty() and not _check_smb_reachable(unc_host, 2500, cancel_flag):
+			return {"ok": false, "error": "Cannot reach SMB server %s (timed out)." % unc_host}
+	if not cancel_flag.is_empty() and bool(cancel_flag[0]):
+		return {"ok": false, "error": "Canceled"}
+	var bytes := FileAccess.get_file_as_bytes(path)
+	if bytes.is_empty():
+		return {"ok": false, "error": "Failed to read image file: " + path}
+	return decode_image_bytes(bytes, path.get_extension(), max_dim)
 
 static func _file_size_bytes(path: String) -> int:
 	var f := FileAccess.open(path, FileAccess.READ)
@@ -94,11 +154,12 @@ static func list_local_directory(dir_path: String) -> Dictionary:
 					"is_dir": true,
 					"size": 0
 				})
-			elif _is_video_file(fname):
+			elif _is_media_file(fname):
 				vids.append({
 					"name": fname,
 					"path": full,
 					"is_dir": false,
+					"is_image": is_image_file(fname),
 					"size": _file_size_bytes(full)
 				})
 		fname = da.get_next()
@@ -123,6 +184,7 @@ static func scan_local_videos() -> Array:
 	var user_prof := OS.get_environment("USERPROFILE")
 	if not user_prof.is_empty():
 		roots.append({"label": "Videos", "dir": user_prof.path_join("Videos")})
+		roots.append({"label": "Pictures", "dir": user_prof.path_join("Pictures")})
 		roots.append({"label": "Downloads", "dir": user_prof.path_join("Downloads")})
 		roots.append({"label": "Desktop", "dir": user_prof.path_join("Desktop")})
 	var sys_vids := OS.get_system_dir(OS.SYSTEM_DIR_MOVIES)
@@ -147,7 +209,7 @@ static func _scan_dir_recursive(dir_path: String, folder_label: String, depth: i
 			if da.current_is_dir():
 				if depth < max_depth:
 					_scan_dir_recursive(full, folder_label + "/" + fname, depth + 1, max_depth, seen, out)
-			elif _is_video_file(fname):
+			elif _is_media_file(fname):
 				var key := full.to_lower()
 				if not seen.has(key):
 					seen[key] = true
@@ -156,6 +218,7 @@ static func _scan_dir_recursive(dir_path: String, folder_label: String, depth: i
 						"path": full,
 						"file_path": full,
 						"folder": folder_label,
+						"is_image": is_image_file(fname),
 						"size": _file_size_bytes(full),
 						"duration_ms": 0
 					})
@@ -357,9 +420,9 @@ static func smb_list(server_input: String, username: String, password: String, s
 			var child_rel := fname if rel.is_empty() else (rel + "/" + fname)
 			if da.current_is_dir():
 				dirs.append({"name": fname, "share": share, "path": child_rel, "is_dir": true, "size": 0})
-			elif _is_video_file(fname):
+			elif _is_media_file(fname):
 				var full_unc := build_unc_path(host, share, child_rel)
-				vids.append({"name": fname, "share": share, "path": child_rel, "is_dir": false, "size": _file_size_bytes(full_unc)})
+				vids.append({"name": fname, "share": share, "path": child_rel, "is_dir": false, "is_image": is_image_file(fname), "size": _file_size_bytes(full_unc)})
 		fname = da.get_next()
 	da.list_dir_end()
 	dirs.sort_custom(func(a, b): return str(a["name"]).to_lower() < str(b["name"]).to_lower())

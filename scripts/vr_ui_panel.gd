@@ -196,8 +196,7 @@ func _ready() -> void:
 	_load_url_history()
 	_load_web_url_history()
 	_load_smb_servers()
-	if _is_windows_local_browser:
-		_load_win_local_state()
+	_load_win_local_state()
 	_build_theme()
 	_build_ui()
 
@@ -2225,8 +2224,9 @@ func _on_smb_list_received(result: Dictionary) -> void:
 				"path": item_path,
 				"name": item_name,
 			})
-			var size_mb := float(size_bytes) / (1024.0 * 1024.0)
-			row_btn.text = "🎬  %s  (%.1f MB)" % [item_name, size_mb]
+			var is_img := bool(d.get("is_image", false)) or PlayerController.is_image_path(item_name)
+			var size_str := ("%.0f KB" % (float(size_bytes) / 1024.0)) if size_bytes < 1048576 else ("%.1f MB" % (float(size_bytes) / 1048576.0))
+			row_btn.text = "%s  %s  (%s)" % ["🖼️" if is_img else "🎬", item_name, size_str]
 			row_btn.pressed.connect(func():
 				_record_current_smb_scroll(true)
 				if controller:
@@ -2247,39 +2247,67 @@ func _build_library_page(parent: Control) -> Control:
 		return _build_win_local_browser_page(parent)
 	var page := VBoxContainer.new()
 	page.set_anchors_preset(Control.PRESET_FULL_RECT)
-	page.add_theme_constant_override("separation", 12)
+	page.add_theme_constant_override("separation", 10)
 	parent.add_child(page)
 
-	var top := HBoxContainer.new()
-	top.add_theme_constant_override("separation", 12)
-	page.add_child(top)
+	var box_style := StyleBoxFlat.new()
+	box_style.bg_color = Color(0.08, 0.11, 0.16, 0.95)
+	box_style.corner_radius_top_left = 10
+	box_style.corner_radius_top_right = 10
+	box_style.corner_radius_bottom_left = 10
+	box_style.corner_radius_bottom_right = 10
+	box_style.border_width_top = 2
+	box_style.border_width_bottom = 2
+	box_style.border_width_left = 2
+	box_style.border_width_right = 2
+	box_style.border_color = Color(0.32, 0.45, 0.62, 0.85)
+	box_style.content_margin_left = 10
+	box_style.content_margin_right = 10
+	box_style.content_margin_top = 10
+	box_style.content_margin_bottom = 10
 
-	var info := Label.new()
-	_bind_tr(info, "local_storage_info")
-	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	info.add_theme_color_override("font_color", Color(0.76, 0.84, 0.94))
-	top.add_child(info)
+	var list_hdr := HBoxContainer.new()
+	list_hdr.add_theme_constant_override("separation", 14)
+	page.add_child(list_hdr)
 
-	var scan_btn := Button.new()
-	_bind_tr(scan_btn, "scan_storage")
-	scan_btn.pressed.connect(func(): if controller: controller.scan_local_videos())
-	top.add_child(scan_btn)
+	var fl_lbl := Label.new()
+	_bind_tr(fl_lbl, "smb_file_list")
+	fl_lbl.add_theme_font_size_override("font_size", 18)
+	fl_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
+	list_hdr.add_child(fl_lbl)
+
+	_win_local_up_btn = Button.new()
+	_bind_tr(_win_local_up_btn, "smb_up")
+	_win_local_up_btn.custom_minimum_size = Vector2(96, 38)
+	_win_local_up_btn.disabled = true
+	_win_local_up_btn.pressed.connect(_win_local_go_up)
+	list_hdr.add_child(_win_local_up_btn)
+
+	_win_local_path_label = Label.new()
+	_win_local_path_label.text = "/sdcard"
+	_win_local_path_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_win_local_path_label.clip_text = true
+	_win_local_path_label.add_theme_font_size_override("font_size", 16)
+	_win_local_path_label.add_theme_color_override("font_color", Color(0.55, 0.78, 0.98))
+	list_hdr.add_child(_win_local_path_label)
+
+	var file_panel := PanelContainer.new()
+	file_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	file_panel.add_theme_stylebox_override("panel", box_style)
+	page.add_child(file_panel)
 
 	_lib_scroll = ScrollContainer.new()
+	_lib_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_lib_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_lib_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_lib_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	page.add_child(_lib_scroll)
+	_lib_scroll.get_v_scroll_bar().value_changed.connect(_on_win_local_scroll_changed)
+	file_panel.add_child(_lib_scroll)
 
 	_file_list = VBoxContainer.new()
 	_file_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_file_list.add_theme_constant_override("separation", 8)
+	_file_list.add_theme_constant_override("separation", 6)
 	_lib_scroll.add_child(_file_list)
-
-	_lib_empty_label = Label.new()
-	_bind_tr(_lib_empty_label, "local_empty_init")
-	_lib_empty_label.add_theme_color_override("font_color", Color(0.65, 0.72, 0.82))
-	_lib_empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_file_list.add_child(_lib_empty_label)
 
 	return page
 
@@ -2459,23 +2487,32 @@ func _refresh_win_drive_list() -> void:
 		_win_drive_list.add_child(b)
 
 func _restore_win_local_on_enter() -> void:
-	if not _is_windows_local_browser or controller == null:
+	if controller == null:
 		return
-	if _win_local_drives.is_empty():
-		_refresh_win_drive_list()
-	if not _win_local_loaded_this_session:
-		var start_dir := _win_local_last_dir
-		if start_dir.is_empty() or not DirAccess.dir_exists_absolute(start_dir):
-			if not _win_local_drives.is_empty():
-				start_dir = str(_win_local_drives[0].get("path", ""))
-		if not start_dir.is_empty():
-			_win_open_local_dir(start_dir, true)
+	if _is_windows_local_browser:
+		if _win_local_drives.is_empty():
+			_refresh_win_drive_list()
+		if not _win_local_loaded_this_session:
+			var start_dir := _win_local_last_dir
+			if start_dir.is_empty() or not DirAccess.dir_exists_absolute(start_dir):
+				if not _win_local_drives.is_empty():
+					start_dir = str(_win_local_drives[0].get("path", ""))
+			if not start_dir.is_empty():
+				_win_open_local_dir(start_dir, true)
+		else:
+			var saved_scroll := int(_win_local_scroll_positions.get(_current_win_local_key(), 0))
+			_schedule_win_local_scroll_restore(saved_scroll)
 	else:
-		var saved_scroll := int(_win_local_scroll_positions.get(_current_win_local_key(), 0))
-		_schedule_win_local_scroll_restore(saved_scroll)
+		if not _win_local_loaded_this_session:
+			_win_open_local_dir(_win_local_last_dir, true)
+		else:
+			var saved_scroll := int(_win_local_scroll_positions.get(_current_win_local_key(), 0))
+			_schedule_win_local_scroll_restore(saved_scroll)
 
 func _win_open_local_dir(dir_path: String, restore_scroll: bool = false) -> void:
-	if dir_path.is_empty() or controller == null:
+	if controller == null:
+		return
+	if _is_windows_local_browser and dir_path.is_empty():
 		return
 	_win_local_restore_scroll_on_load = restore_scroll
 	controller.list_local_dir(dir_path)
@@ -2487,7 +2524,7 @@ func _win_local_go_up() -> void:
 	_win_open_local_dir(_win_local_parent_dir, true)
 
 func _on_win_local_dir_received(result: Dictionary) -> void:
-	if not _is_windows_local_browser or _file_list == null or _lib_scroll == null:
+	if _file_list == null or _lib_scroll == null:
 		return
 	_win_local_restoring_scroll = true
 	for child in _file_list.get_children():
@@ -2514,7 +2551,8 @@ func _on_win_local_dir_received(result: Dictionary) -> void:
 		_win_local_path_label.text = str(result.get("display_dir", _win_local_cur_dir))
 	if _win_local_up_btn:
 		_win_local_up_btn.disabled = _win_local_parent_dir.is_empty()
-	_refresh_win_drive_list()
+	if _is_windows_local_browser:
+		_refresh_win_drive_list()
 
 	var items: Array = result.get("items", [])
 	if items.is_empty():
@@ -2534,6 +2572,9 @@ func _on_win_local_dir_received(result: Dictionary) -> void:
 		var d: Dictionary = item
 		var item_name: String = str(d.get("name", ""))
 		var item_path: String = str(d.get("path", ""))
+		var item_uri: String = str(d.get("uri", item_path))
+		var item_file_path: String = str(d.get("file_path", item_path))
+		var item_folder: String = str(d.get("folder", cur_dir_snap))
 		var is_dir: bool = bool(d.get("is_dir", false))
 		var size_bytes: int = int(d.get("size", 0))
 
@@ -2551,18 +2592,19 @@ func _on_win_local_dir_received(result: Dictionary) -> void:
 			var vid_idx := win_video_entries.size()
 			win_video_entries.append({
 				"source": "local",
-				"uri": item_path,
+				"uri": item_uri,
 				"name": item_name,
-				"file_path": item_path,
-				"folder": cur_dir_snap,
+				"file_path": item_file_path,
+				"folder": item_folder,
 			})
-			var size_mb := float(size_bytes) / (1024.0 * 1024.0)
-			row_btn.text = "🎬  %s  (%.1f MB)" % [item_name, size_mb]
+			var is_img := bool(d.get("is_image", false)) or PlayerController.is_image_path(item_name)
+			var size_str := ("%.0f KB" % (float(size_bytes) / 1024.0)) if size_bytes < 1048576 else ("%.1f MB" % (float(size_bytes) / 1048576.0))
+			row_btn.text = "%s  %s  (%s)" % ["🖼️" if is_img else "🎬", item_name, size_str]
 			row_btn.pressed.connect(func():
 				_record_current_win_local_scroll(true)
 				if controller:
 					controller.set_folder_playlist(win_video_entries, vid_idx)
-					controller.load_local_video(item_path, item_name, item_path, cur_dir_snap)
+					controller.load_local_video(item_uri, item_name, item_file_path, item_folder)
 					_select_tab(0)
 			)
 		_file_list.add_child(row_btn)
@@ -3239,7 +3281,7 @@ func _refresh_history_ui() -> void:
 func _select_tab(index: int) -> void:
 	if _pages.size() > 1 and _pages[1].visible and _net_active_sub == 0 and index != 1:
 		_record_current_smb_scroll(true)
-	if _is_windows_local_browser and _pages.size() > 2 and _pages[2].visible and index != 2:
+	if _pages.size() > 2 and _pages[2].visible and index != 2:
 		_record_current_win_local_scroll(true)
 	_close_history_dropdown()
 	_close_url_keyboard()
@@ -3254,7 +3296,7 @@ func _select_tab(index: int) -> void:
 		_tab_bar_btns[i].z_index = 2 if is_active else 0
 	if index == 1 and _net_active_sub == 0:
 		_restore_smb_on_enter()
-	elif index == 2 and _is_windows_local_browser:
+	elif index == 2:
 		_restore_win_local_on_enter()
 
 func handle_stick_scroll(hover_pos: Vector2, hovering_ui: bool, scroll_delta_px: float) -> void:
@@ -3475,19 +3517,22 @@ func _on_media_list_received(items: Array) -> void:
 			"file_path": vfile_path,
 			"folder": folder,
 		})
+		var is_img := bool(d.get("is_image", false)) or PlayerController.is_image_path(vname)
 		var size_bytes: int = int(d.get("size", 0))
 		var dur_ms: int = int(d.get("duration_ms", 0))
-		var size_mb := float(size_bytes) / (1024.0 * 1024.0)
+		var size_str := ("%.0f KB" % (float(size_bytes) / 1024.0)) if size_bytes < 1048576 else ("%.1f MB" % (float(size_bytes) / 1048576.0))
 
 		var row_btn := Button.new()
 		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		row_btn.custom_minimum_size = Vector2(0, 56)
-		var meta := "%.1f MB" % size_mb
-		if dur_ms > 0:
+		var meta := size_str
+		if is_img:
+			meta += "  •  " + vname.get_extension().to_upper()
+		elif dur_ms > 0:
 			meta += "  •  " + _format_ms(dur_ms)
 		if not folder.is_empty():
 			meta += "  •  " + folder
-		row_btn.text = "%s\n%s" % [vname, meta]
+		row_btn.text = "%s  %s\n%s" % ["🖼️" if is_img else "🎬", vname, meta]
 		row_btn.pressed.connect(func():
 			if controller:
 				controller.set_folder_playlist(folder_arr, folder_idx)

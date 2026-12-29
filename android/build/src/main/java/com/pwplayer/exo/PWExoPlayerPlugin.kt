@@ -85,8 +85,13 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
             SignalInfo("webview_url_changed", String::class.java)
         private val SIGNAL_WEBVIEW_VIDEO_LINK_CLICKED =
             SignalInfo("webview_video_link_clicked", String::class.java)
+        private val SIGNAL_IMAGE_READY =
+            SignalInfo("image_ready", String::class.java, String::class.java, String::class.java)
+        private val SIGNAL_LOCAL_DIR_LIST_READY =
+            SignalInfo("local_dir_list_ready", String::class.java)
 
         private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "m4v", "avi", "ts")
+        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png")
         private val SUBTITLE_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa")
         private val AUTO_SUB_PRIORITY = listOf("srt", "ass", "vtt", "ssa")
         private const val MAX_SUB_BYTES = 4 * 1024 * 1024
@@ -172,7 +177,9 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
         SIGNAL_EMBEDDED_CUE_BITMAP_CHANGED,
         SIGNAL_AUDIO_TRACKS_CHANGED,
         SIGNAL_WEBVIEW_URL_CHANGED,
-        SIGNAL_WEBVIEW_VIDEO_LINK_CLICKED
+        SIGNAL_WEBVIEW_VIDEO_LINK_CLICKED,
+        SIGNAL_IMAGE_READY,
+        SIGNAL_LOCAL_DIR_LIST_READY
     )
 
     private fun ensurePlayer(): ExoPlayer? {
@@ -935,6 +942,28 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
     @UsedByGodot
     fun getAudioCodec(): String = cachedAudioCodec
 
+    private fun stopVideoSilently() {
+        currentUri = null
+        runOnUiThread {
+            player?.let { exo ->
+                exo.stop()
+                exo.clearMediaItems()
+            }
+            cachedIsPlaying = false
+            cachedPositionMs = 0L
+            cachedDurationMs = 0L
+            cachedVideoWidth = 0
+            cachedVideoHeight = 0
+            cachedVideoCodec = ""
+            cachedAudioCodec = ""
+            cachedEmbeddedTracksJson = "[]"
+            cachedEmbeddedCueText = ""
+            cachedEmbeddedCueBitmapB64 = ""
+            cachedAudioTracksJson = "[]"
+            stereoRenderer.clearSurfaces()
+        }
+    }
+
     @UsedByGodot
     fun closeVideo() {
         mediaPlaySeq.incrementAndGet()
@@ -1107,28 +1136,31 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
     @UsedByGodot
     fun hasStoragePermission(): Boolean {
         val act = activity ?: return false
-        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_VIDEO
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(act, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(act, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
         } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
+            ContextCompat.checkSelfPermission(act, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         }
-        return ContextCompat.checkSelfPermission(act, perm) == PackageManager.PERMISSION_GRANTED
     }
 
     @UsedByGodot
     fun requestStoragePermission() {
         val act = activity ?: return
-        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_VIDEO
+        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_IMAGES)
         } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
-        if (ContextCompat.checkSelfPermission(act, perm) == PackageManager.PERMISSION_GRANTED) {
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(act, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
             emitSignal(SIGNAL_PERMISSION_RESULT, true)
             return
         }
         runOnUiThread {
-            ActivityCompat.requestPermissions(act, arrayOf(perm), REQ_STORAGE_PERMISSION)
+            ActivityCompat.requestPermissions(act, missing.toTypedArray(), REQ_STORAGE_PERMISSION)
         }
     }
 
@@ -1139,12 +1171,198 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
     ) {
         if (requestCode == REQ_STORAGE_PERMISSION) {
             val granted = grantResults != null && grantResults.isNotEmpty() &&
-                grantResults[0] == PackageManager.PERMISSION_GRANTED
+                grantResults.any { it == PackageManager.PERMISSION_GRANTED }
             emitSignal(SIGNAL_PERMISSION_RESULT, granted)
             if (granted) {
-                scanLocalVideos()
+                listLocalDirectory("")
             }
         }
+    }
+
+    @UsedByGodot
+    fun listLocalDirectory(dirPath: String) {
+        val act = activity ?: return
+        Thread({
+            try {
+                val extRoot = Environment.getExternalStorageDirectory()
+                val rootCanon = extRoot.canonicalPath.trimEnd('/')
+                var targetDir = if (dirPath.trim().isEmpty()) {
+                    extRoot
+                } else {
+                    File(dirPath.trim())
+                }
+                val targetCanon = try { targetDir.canonicalPath.trimEnd('/') } catch (_: Exception) { rootCanon }
+                if (!targetDir.exists() || !targetDir.isDirectory ||
+                    (targetCanon != rootCanon && !targetCanon.startsWith("$rootCanon/"))
+                ) {
+                    targetDir = extRoot
+                }
+                val finalCanon = try { targetDir.canonicalPath.trimEnd('/') } catch (_: Exception) { rootCanon }
+                val relFromRoot = if (finalCanon == rootCanon) {
+                    ""
+                } else {
+                    finalCanon.substring(rootCanon.length).trimStart('/')
+                }
+                val displayDir = if (relFromRoot.isEmpty()) "/sdcard" else "/sdcard/$relFromRoot"
+                val parentDir = if (relFromRoot.isEmpty()) {
+                    ""
+                } else {
+                    val p = targetDir.parentFile
+                    val pCanon = try { p?.canonicalPath?.trimEnd('/') ?: "" } catch (_: Exception) { "" }
+                    if (pCanon == rootCanon || pCanon.startsWith("$rootCanon/")) pCanon else ""
+                }
+
+                val dirMap = LinkedHashMap<String, JSONObject>()
+                val fileMap = LinkedHashMap<String, JSONObject>()
+
+                // 1. Direct filesystem listing for folders & visible media files
+                try {
+                    targetDir.listFiles()?.forEach { child ->
+                        val cname = child.name
+                        if (cname.startsWith(".")) return@forEach
+                        if (child.isDirectory) {
+                            val key = cname.lowercase(Locale.US)
+                            if (!dirMap.containsKey(key)) {
+                                dirMap[key] = JSONObject().apply {
+                                    put("name", cname)
+                                    put("path", child.absolutePath)
+                                    put("is_dir", true)
+                                    put("size", 0L)
+                                }
+                            }
+                        } else if (child.isFile) {
+                            val ext = child.extension.lowercase(Locale.US)
+                            if (ext in VIDEO_EXTENSIONS || ext in IMAGE_EXTENSIONS) {
+                                val key = cname.lowercase(Locale.US)
+                                fileMap[key] = JSONObject().apply {
+                                    put("name", cname)
+                                    put("uri", child.absolutePath)
+                                    put("path", child.absolutePath)
+                                    put("file_path", child.absolutePath)
+                                    put("folder", relFromRoot)
+                                    put("is_dir", false)
+                                    put("is_image", ext in IMAGE_EXTENSIONS)
+                                    put("size", child.length())
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Direct listFiles failed for $finalCanon: ${e.message}")
+                }
+
+                // 2. Hybrid MediaStore merge so scoped storage videos & images always appear with content:// URIs
+                fun mergeMediaStore(isImages: Boolean) {
+                    try {
+                        val collection = if (isImages) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                            } else {
+                                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                            }
+                        } else {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                            } else {
+                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                            }
+                        }
+                        val projection = arrayOf(
+                            MediaStore.MediaColumns._ID,
+                            MediaStore.MediaColumns.DISPLAY_NAME,
+                            MediaStore.MediaColumns.DATA,
+                            MediaStore.MediaColumns.SIZE,
+                            MediaStore.MediaColumns.RELATIVE_PATH
+                        )
+                        act.contentResolver.query(collection, projection, null, null, null)?.use { cursor ->
+                            val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                            val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                            val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                            val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                            while (cursor.moveToNext()) {
+                                val id = cursor.getLong(idCol)
+                                val name = cursor.getString(nameCol) ?: continue
+                                val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+                                if (isImages && ext !in IMAGE_EXTENSIONS) continue
+                                if (!isImages && ext !in VIDEO_EXTENSIONS) continue
+                                val dataPath = if (dataCol >= 0) (cursor.getString(dataCol) ?: "") else ""
+                                val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                                var itemRel = if (relCol >= 0) (cursor.getString(relCol) ?: "") else ""
+                                itemRel = itemRel.replace('\\', '/').trim('/')
+                                if (itemRel.isEmpty() && dataPath.startsWith("$rootCanon/")) {
+                                    val sub = dataPath.substring(rootCanon.length + 1)
+                                    val lastSlash = sub.lastIndexOf('/')
+                                    itemRel = if (lastSlash > 0) sub.substring(0, lastSlash) else ""
+                                }
+
+                                if (itemRel.equals(relFromRoot, ignoreCase = true)) {
+                                    val contentUri = ContentUris.withAppendedId(collection, id).toString()
+                                    val key = name.lowercase(Locale.US)
+                                    val resolvedPath = if (dataPath.isNotEmpty()) dataPath else File(targetDir, name).absolutePath
+                                    fileMap[key] = JSONObject().apply {
+                                        put("name", name)
+                                        put("uri", contentUri)
+                                        put("path", resolvedPath)
+                                        put("file_path", resolvedPath)
+                                        put("folder", relFromRoot)
+                                        put("is_dir", false)
+                                        put("is_image", isImages)
+                                        put("size", size)
+                                    }
+                                } else {
+                                    val childFolderName = if (relFromRoot.isEmpty()) {
+                                        if (itemRel.isNotEmpty()) itemRel.substringBefore('/') else ""
+                                    } else if (itemRel.startsWith("$relFromRoot/", ignoreCase = true)) {
+                                        itemRel.substring(relFromRoot.length + 1).substringBefore('/')
+                                    } else {
+                                        ""
+                                    }
+                                    if (childFolderName.isNotEmpty() && !childFolderName.startsWith(".")) {
+                                        val dkey = childFolderName.lowercase(Locale.US)
+                                        if (!dirMap.containsKey(dkey)) {
+                                            dirMap[dkey] = JSONObject().apply {
+                                                put("name", childFolderName)
+                                                put("path", File(targetDir, childFolderName).absolutePath)
+                                                put("is_dir", true)
+                                                put("size", 0L)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "MediaStore merge (images=$isImages) failed: ${e.message}")
+                    }
+                }
+                mergeMediaStore(false)
+                mergeMediaStore(true)
+
+                val sortedDirs = dirMap.values.sortedBy { it.optString("name").lowercase(Locale.US) }
+                val sortedFiles = fileMap.values.sortedBy { it.optString("name").lowercase(Locale.US) }
+                val arr = JSONArray()
+                sortedDirs.forEach { arr.put(it) }
+                sortedFiles.forEach { arr.put(it) }
+
+                val out = JSONObject()
+                    .put("ok", true)
+                    .put("dir", finalCanon)
+                    .put("display_dir", displayDir)
+                    .put("parent", parentDir)
+                    .put("items", arr)
+                    .toString()
+                emitSignal(SIGNAL_LOCAL_DIR_LIST_READY, out)
+            } catch (e: Exception) {
+                Log.e(TAG, "listLocalDirectory failed for $dirPath", e)
+                val errOut = JSONObject()
+                    .put("ok", false)
+                    .put("dir", dirPath)
+                    .put("error", e.message ?: "Cannot open folder")
+                    .toString()
+                emitSignal(SIGNAL_LOCAL_DIR_LIST_READY, errOut)
+            }
+        }, "LocalDirWorker").start()
     }
 
     @UsedByGodot
@@ -1198,6 +1416,7 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
                                 put("path", contentUri)
                                 put("file_path", dataPath ?: "")
                                 put("folder", rel.trimEnd('/'))
+                                put("is_image", false)
                                 put("size", size)
                                 put("duration_ms", dur)
                             })
@@ -1205,12 +1424,66 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "MediaStore query failed: ${e.message}")
+                Log.w(TAG, "MediaStore video query failed: ${e.message}")
+            }
+
+            // 1b. Query Android MediaStore for .jpg / .jpeg / .png images.
+            try {
+                val imgCollection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                } else {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                }
+                val imgProjection = arrayOf(
+                    MediaStore.Images.Media._ID,
+                    MediaStore.Images.Media.DISPLAY_NAME,
+                    MediaStore.Images.Media.DATA,
+                    MediaStore.Images.Media.SIZE,
+                    MediaStore.Images.Media.RELATIVE_PATH
+                )
+                act.contentResolver.query(
+                    imgCollection,
+                    imgProjection,
+                    null,
+                    null,
+                    "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                    val dataCol = cursor.getColumnIndex(MediaStore.Images.Media.DATA)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
+                    val relCol = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
+                        val name = cursor.getString(nameCol) ?: continue
+                        val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+                        if (ext !in IMAGE_EXTENSIONS) continue
+                        val contentUri = ContentUris.withAppendedId(imgCollection, id).toString()
+                        val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                        val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                        val rel = if (relCol >= 0) (cursor.getString(relCol) ?: "") else ""
+                        val key = dataPath ?: contentUri
+                        if (seenPaths.add(key)) {
+                            results.put(JSONObject().apply {
+                                put("name", name)
+                                put("path", contentUri)
+                                put("file_path", dataPath ?: "")
+                                put("folder", rel.trimEnd('/'))
+                                put("is_image", true)
+                                put("size", size)
+                                put("duration_ms", 0L)
+                            })
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "MediaStore image query failed: ${e.message}")
             }
 
             // 2. Fallback direct scan of common Quest folders.
             val extRoot = Environment.getExternalStorageDirectory()
-            val folders = listOf("Movies", "Download", "Downloads", "DCIM", "Videos")
+            val folders = listOf("Movies", "Pictures", "Download", "Downloads", "DCIM", "Videos")
             for (folderName in folders) {
                 val dir = File(extRoot, folderName)
                 if (!dir.exists() || !dir.isDirectory) continue
@@ -1218,12 +1491,13 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
                     dir.walkTopDown().maxDepth(3).forEach { file ->
                         if (file.isFile) {
                             val ext = file.extension.lowercase(Locale.US)
-                            if (ext in VIDEO_EXTENSIONS && seenPaths.add(file.absolutePath)) {
+                            if ((ext in VIDEO_EXTENSIONS || ext in IMAGE_EXTENSIONS) && seenPaths.add(file.absolutePath)) {
                                 results.put(JSONObject().apply {
                                     put("name", file.name)
                                     put("path", file.absolutePath)
                                     put("file_path", file.absolutePath)
                                     put("folder", folderName)
+                                    put("is_image", ext in IMAGE_EXTENSIONS)
                                     put("size", file.length())
                                     put("duration_ms", 0L)
                                 })
@@ -1237,6 +1511,72 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
 
             emitSignal(SIGNAL_MEDIA_LIST_READY, results.toString())
         }.start()
+    }
+
+    private fun cleanupOldImageCache(cacheDir: File) {
+        try {
+            cacheDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.startsWith("pw_img_")) {
+                    f.delete()
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    @UsedByGodot
+    fun loadLocalImage(uriString: String, filePath: String) {
+        val act = activity ?: return
+        val seq = mediaPlaySeq.incrementAndGet()
+        stopVideoSilently()
+        Thread({
+            try {
+                cleanupOldImageCache(act.cacheDir)
+                val ext = (if (filePath.isNotEmpty()) filePath else uriString)
+                    .substringBefore('?').substringAfterLast('.', "jpg").lowercase(Locale.US)
+                val outFile = File(act.cacheDir, "pw_img_${seq}.${ext}")
+                val directFile = if (filePath.isNotEmpty()) File(filePath) else null
+                if (directFile != null && directFile.isFile && directFile.canRead()) {
+                    directFile.inputStream().use { ins -> outFile.outputStream().use { ins.copyTo(it) } }
+                } else {
+                    val uri = Uri.parse(uriString)
+                    act.contentResolver.openInputStream(uri)?.use { ins ->
+                        outFile.outputStream().use { ins.copyTo(it) }
+                    } ?: throw RuntimeException("Cannot open local image URI")
+                }
+                if (mediaPlaySeq.get() == seq) {
+                    emitSignal(SIGNAL_IMAGE_READY, outFile.absolutePath, ext, "")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "loadLocalImage failed", e)
+                if (mediaPlaySeq.get() == seq) {
+                    emitSignal(SIGNAL_IMAGE_READY, "", "", "Image load failed: ${e.message ?: "Unknown error"}")
+                }
+            }
+        }, "LocalImageWorker").start()
+    }
+
+    @UsedByGodot
+    fun smbLoadImage(serverInput: String, username: String, password: String, share: String, relPath: String) {
+        val act = activity ?: return
+        val seq = mediaPlaySeq.incrementAndGet()
+        stopVideoSilently()
+        Thread({
+            try {
+                cleanupOldImageCache(act.cacheDir)
+                val ext = relPath.substringAfterLast('.', "jpg").lowercase(Locale.US)
+                val outFile = File(act.cacheDir, "pw_img_${seq}.${ext}")
+                smbManager.readBinaryFileTo(serverInput, username, password, share, relPath, outFile)
+                if (mediaPlaySeq.get() == seq) {
+                    emitSignal(SIGNAL_IMAGE_READY, outFile.absolutePath, ext, "")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "smbLoadImage failed", e)
+                if (mediaPlaySeq.get() == seq) {
+                    emitSignal(SIGNAL_IMAGE_READY, "", "", "SMB image error: ${e.message ?: "Failed to read image"}")
+                }
+            }
+        }, "SmbImageWorker").start()
     }
 
     @UsedByGodot

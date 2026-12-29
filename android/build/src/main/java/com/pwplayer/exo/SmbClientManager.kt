@@ -38,6 +38,7 @@ class SmbClientManager {
         private const val TAG = "SmbClientManager"
         private const val CHUNK_SIZE = 256 * 1024
         private val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "mov", "m4v", "avi", "ts", "m2ts", "wmv", "flv")
+        private val IMAGE_EXTS = setOf("jpg", "jpeg", "png")
         private val SUBTITLE_EXTS = setOf("srt", "vtt", "ass", "ssa")
     }
 
@@ -196,7 +197,7 @@ class SmbClientManager {
                 )
             } else {
                 val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
-                if (ext in VIDEO_EXTS) {
+                if (ext in VIDEO_EXTS || ext in IMAGE_EXTS) {
                     files.add(
                         JSONObject()
                             .put("name", name)
@@ -204,6 +205,7 @@ class SmbClientManager {
                             .put("path", childPath.replace('\\', '/'))
                             .put("is_dir", false)
                             .put("is_share", false)
+                            .put("is_image", ext in IMAGE_EXTS)
                             .put("size", info.endOfFile)
                     )
                 }
@@ -326,6 +328,65 @@ class SmbClientManager {
                     val diskShare = s.connectShare(shareName) as? DiskShare
                         ?: throw RuntimeException("'$shareName' is not a file share")
                     readShareTextFile(diskShare, relPath)
+                }
+            }
+        } finally {
+            try { client.close() } catch (_: Exception) {}
+        }
+    }
+
+    fun readBinaryFileTo(
+        serverInput: String,
+        username: String,
+        password: String,
+        overrideShare: String,
+        overridePath: String,
+        outFile: java.io.File,
+        maxBytes: Long = 64L * 1024L * 1024L
+    ) {
+        val parsed = parseTarget(serverInput)
+        val host = parsed.host
+        val shareName = overrideShare.ifEmpty { parsed.share }.trim('/', '\\')
+        val relPath = overridePath.replace('/', '\\').trim('\\')
+        if (host.isEmpty() || shareName.isEmpty() || relPath.isEmpty()) {
+            throw IllegalArgumentException("Invalid SMB image path")
+        }
+        val client = SMBClient(smbConfig)
+        try {
+            client.connect(host).use { conn ->
+                val session = conn.authenticate(buildAuth(username, password))
+                session.use { s ->
+                    val diskShare = s.connectShare(shareName) as? DiskShare
+                        ?: throw RuntimeException("'$shareName' is not a file share")
+                    val smbFile = diskShare.openFile(
+                        relPath,
+                        EnumSet.of(AccessMask.GENERIC_READ),
+                        null,
+                        SMB2ShareAccess.ALL,
+                        SMB2CreateDisposition.FILE_OPEN,
+                        null
+                    )
+                    smbFile.use { f ->
+                        val size = f.fileInformation.standardInformation.endOfFile
+                        if (size > maxBytes) {
+                            throw RuntimeException("Image file too large (${size / (1024 * 1024)} MB)")
+                        }
+                        f.inputStream.use { ins ->
+                            outFile.outputStream().use { outs ->
+                                val buf = ByteArray(64 * 1024)
+                                var total = 0L
+                                while (true) {
+                                    val n = ins.read(buf)
+                                    if (n <= 0) break
+                                    total += n
+                                    if (total > maxBytes) {
+                                        throw RuntimeException("Image exceeds maximum size limit")
+                                    }
+                                    outs.write(buf, 0, n)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         } finally {
