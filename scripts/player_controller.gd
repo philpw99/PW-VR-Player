@@ -32,6 +32,7 @@ signal ui_panel_size_changed(new_size: Vector2)
 signal ui_panel_curve_changed(curve_radius: float)
 signal environment_changed(passthrough_enabled: bool)
 signal settings_changed(projection: int, sub_mode: int, stereo: int, swap_eyes: bool)
+signal player_controls_synced
 signal language_changed(lang: String)
 signal jellyfin_state_changed(connected: bool, status_text: String)
 signal jellyfin_activity(msg: String)
@@ -55,6 +56,7 @@ signal jellyfin_cast_started
 @export var webview_cylinder: OpenXRCompositionLayerCylinder
 
 var _xr_interface: OpenXRInterface
+var _xr_viewport: Viewport = null
 var _exo_plugin: Object = null
 var _exo_java_class: JavaClass = null
 var _surfaces_bound: bool = false
@@ -92,6 +94,8 @@ var passthrough_enabled: bool = true
 var _desired_passthrough: bool = true
 var screen_scale: float = 1.0
 var screen_distance: float = 3.2
+var looping_enabled: bool = false
+var playback_speed: float = 1.0
 var current_title: String = "No video loaded"
 var video_width: int = 1920
 var video_height: int = 1080
@@ -199,6 +203,13 @@ var _win_local_dir_req_id: int = 0
 var _win_local_scan_busy: bool = false
 var _win_bg_tasks: Array[int] = []
 var _win_cancel_flag: Array = [false]
+
+const UI_AUTO_HIDE_DELAY_SEC := 5.0
+const UI_AUTO_HIDE_ARM_GRACE_MSEC := 250
+var _ui_auto_hide_armed: bool = false
+var _ui_auto_hide_countdown_active: bool = false
+var _ui_auto_hide_elapsed: float = 0.0
+var _ui_auto_hide_arm_msec: int = 0
 
 func _ready() -> void:
 	_load_view_settings()
@@ -340,13 +351,30 @@ func set_language(lang: String) -> void:
 func _tr(key: String, args: Array = []) -> String:
 	return I18nScript.t(language, key, args)
 
+func _get_xr_viewport() -> Viewport:
+	return _xr_viewport if _xr_viewport != null else get_viewport()
+
+func attach_windows_xr_viewport(vp: SubViewport) -> void:
+	_xr_viewport = vp
+	if _xr_viewport == null:
+		return
+	if _xr_interface and _xr_interface.is_initialized():
+		var root_vp := get_viewport()
+		if root_vp and root_vp != _xr_viewport:
+			root_vp.use_xr = false
+		_xr_viewport.use_xr = true
+		_xr_viewport.transparent_bg = true
+	_apply_overall_aa()
+	_apply_environment(_desired_passthrough)
+
 func _init_openxr() -> void:
 	_xr_interface = XRServer.find_interface("OpenXR") as OpenXRInterface
 	if _xr_interface and _xr_interface.is_initialized():
 		print("OpenXR initialized successfully")
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
-		get_viewport().use_xr = true
-		get_viewport().transparent_bg = true
+		if OS.get_name() != "Windows":
+			get_viewport().use_xr = true
+			get_viewport().transparent_bg = true
 		# Sync physics tick to headset refresh rate (90 Hz typical on Quest 3).
 		var refresh := _xr_interface.get_display_refresh_rate()
 		if refresh > 0.0:
@@ -368,7 +396,7 @@ func _on_xr_session_begun() -> void:
 	_apply_overall_aa()
 
 func _apply_overall_aa() -> void:
-	var vp := get_viewport()
+	var vp := _get_xr_viewport()
 	if vp:
 		vp.msaa_3d = Viewport.MSAA_2X
 		vp.msaa_2d = Viewport.MSAA_2X
@@ -376,12 +404,13 @@ func _apply_overall_aa() -> void:
 		vp.anisotropic_filtering_level = Viewport.ANISOTROPY_4X
 		vp.texture_mipmap_bias = -0.35
 
+	var aa_mult := 1.0 if OS.get_name() == "Windows" else OVERALL_AA_MULTIPLIER
 	if _xr_interface and _xr_interface.is_initialized():
-		_xr_interface.render_target_size_multiplier = OVERALL_AA_MULTIPLIER
+		_xr_interface.render_target_size_multiplier = aa_mult
 		if vp:
 			vp.scaling_3d_scale = 1.0
 	elif vp:
-		vp.scaling_3d_scale = OVERALL_AA_MULTIPLIER
+		vp.scaling_3d_scale = aa_mult
 
 	if ui_anchor:
 		var ui_vp := ui_anchor.get_node_or_null("UISubViewport") as SubViewport
@@ -436,6 +465,7 @@ func _init_win_player() -> void:
 				video_stage.add_child(_win_stage)
 			else:
 				add_child(_win_stage)
+			_win_stage.configure_player_vulkan(_win_player)
 			# Hide Android-only OpenXR composition layers on Windows so only WinVideoStage renders video.
 			for layer in [quad_left, quad_right, cyl_left, cyl_right, eq_left, eq_right, webview_quad, webview_cylinder]:
 				if layer:
@@ -533,6 +563,11 @@ func _exit_tree() -> void:
 	for tid in _win_bg_tasks:
 		WorkerThreadPool.wait_for_task_completion(tid)
 	_win_bg_tasks.clear()
+	if _win_stage != null:
+		_win_stage.clear_frame()
+	if _win_player != null:
+		_win_player.call("shutdown")
+		_win_player = null
 
 func _try_auto_load_win_subtitle(video_path: String) -> void:
 	if video_path.begins_with("\\\\"):
@@ -566,6 +601,21 @@ func _process(delta: float) -> void:
 		_bind_webview_surface(false)
 	if _win_player != null:
 		_poll_win_player()
+
+	if _ui_auto_hide_armed and _has_video_loaded and is_playing and playback_state == "ready":
+		_ui_auto_hide_armed = false
+		if ui_anchor != null and ui_anchor.visible and not _webview_open:
+			_ui_auto_hide_countdown_active = true
+			_ui_auto_hide_elapsed = 0.0
+
+	if _ui_auto_hide_countdown_active:
+		if not _has_video_loaded or not is_playing or _webview_open or ui_anchor == null or not ui_anchor.visible:
+			_cancel_ui_auto_hide()
+		else:
+			_ui_auto_hide_elapsed += delta
+			if _ui_auto_hide_elapsed >= UI_AUTO_HIDE_DELAY_SEC:
+				_cancel_ui_auto_hide()
+				hide_ui()
 
 	if _exo_plugin != null or _win_player != null:
 		_sub_poll_timer += delta
@@ -776,6 +826,7 @@ func load_video(path_or_url: String, display_name: String = "") -> void:
 	_clear_audio_tracks()
 	active_source = MediaSource.STREAM
 	_has_video_loaded = true
+	_arm_ui_auto_hide()
 	current_title = display_name if not display_name.is_empty() else path_or_url.get_file()
 	_auto_detect_format(current_title)
 	_apply_projection_visibility()
@@ -802,6 +853,7 @@ func load_local_video(uri_or_path: String, display_name: String = "", file_path:
 	_last_local_file_path = file_path
 	_last_local_folder = rel_folder
 	_has_video_loaded = true
+	_arm_ui_auto_hide()
 	current_title = display_name if not display_name.is_empty() else uri_or_path.get_file()
 	_auto_detect_format(current_title)
 	_apply_projection_visibility()
@@ -896,6 +948,7 @@ func set_swap_eyes(swap: bool) -> void:
 	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
 
 func close_video() -> void:
+	_cancel_ui_auto_hide()
 	_stop_jellyfin_session()
 	_clear_active_smb_info()
 	_clear_active_local_info()
@@ -923,16 +976,20 @@ func close_video() -> void:
 	_surfaces_bound = false
 	_desired_passthrough = true
 	_apply_environment(true)
+	if OS.get_name() == "Windows" and ui_anchor != null and not ui_anchor.visible:
+		show_ui()
 	video_closed.emit()
 	status_message.emit(_tr("status_video_closed"))
 
 func set_screen_scale(val: float) -> void:
 	screen_scale = clampf(val, 0.5, 2.2)
 	_apply_screen_transform()
+	player_controls_synced.emit()
 
 func set_screen_distance(val: float) -> void:
 	screen_distance = clampf(val, 1.5, 8.0)
 	_apply_screen_transform()
+	player_controls_synced.emit()
 
 func toggle_play_pause() -> void:
 	if _exo_plugin:
@@ -961,16 +1018,20 @@ func set_volume(vol: float) -> void:
 		_win_player.call("set_volume", vol)
 
 func set_speed(spd: float) -> void:
+	playback_speed = clampf(spd, 0.25, 4.0)
 	if _exo_plugin:
-		_exo_plugin.setPlaybackSpeed(spd)
+		_exo_plugin.setPlaybackSpeed(playback_speed)
 	elif _win_player:
-		_win_player.call("set_speed", spd)
+		_win_player.call("set_speed", playback_speed)
+	player_controls_synced.emit()
 
 func set_looping(loop: bool) -> void:
+	looping_enabled = loop
 	if _exo_plugin:
 		_exo_plugin.setLooping(loop)
 	elif _win_player:
 		_win_player.call("set_looping", loop)
+	player_controls_synced.emit()
 
 func get_local_drives() -> Array:
 	if OS.get_name() == "Windows":
@@ -1036,7 +1097,9 @@ func is_battery_charging() -> bool:
 
 func _apply_environment(enable_passthrough: bool) -> void:
 	passthrough_enabled = enable_passthrough
-	var env := get_viewport().world_3d.environment if get_viewport().world_3d else null
+	var xr_vp := _get_xr_viewport()
+	var w3d := xr_vp.find_world_3d() if xr_vp else null
+	var env := w3d.environment if w3d else null
 
 	if _xr_interface and _xr_interface.is_initialized():
 		var supported := _xr_interface.get_supported_environment_blend_modes()
@@ -1126,7 +1189,39 @@ func center_ui() -> void:
 	else:
 		status_message.emit(_tr("status_video_recentered"))
 
+func _arm_ui_auto_hide() -> void:
+	playback_state = "buffering"
+	_win_last_state = "buffering"
+	_ui_auto_hide_armed = true
+	_ui_auto_hide_countdown_active = false
+	_ui_auto_hide_elapsed = 0.0
+	_ui_auto_hide_arm_msec = Time.get_ticks_msec()
+
+func _cancel_ui_auto_hide() -> void:
+	_ui_auto_hide_armed = false
+	_ui_auto_hide_countdown_active = false
+	_ui_auto_hide_elapsed = 0.0
+
+func notify_user_button_or_pinch() -> void:
+	if not _ui_auto_hide_armed and not _ui_auto_hide_countdown_active:
+		return
+	if Time.get_ticks_msec() - _ui_auto_hide_arm_msec < UI_AUTO_HIDE_ARM_GRACE_MSEC:
+		return
+	_cancel_ui_auto_hide()
+
+func hide_ui() -> void:
+	_cancel_ui_auto_hide()
+	if OS.get_name() == "Windows" and not _has_video_loaded:
+		if ui_anchor:
+			ui_anchor.visible = true
+		return
+	if ui_anchor:
+		ui_anchor.visible = false
+		if _webview_open and _exo_plugin:
+			_exo_plugin.webViewSetVisible(false)
+
 func show_ui() -> void:
+	_cancel_ui_auto_hide()
 	if ui_anchor:
 		ui_anchor.visible = true
 		_place_ui_in_front_of_head()
@@ -1134,6 +1229,10 @@ func show_ui() -> void:
 			_exo_plugin.webViewSetVisible(true)
 
 func toggle_ui() -> void:
+	_cancel_ui_auto_hide()
+	if OS.get_name() == "Windows" and not _has_video_loaded:
+		show_ui()
+		return
 	if ui_anchor:
 		var will_show := not ui_anchor.visible
 		ui_anchor.visible = will_show
@@ -1773,6 +1872,13 @@ func _on_playback_state_changed(state: String) -> void:
 
 func _on_is_playing_changed(playing: bool) -> void:
 	is_playing = playing
+	if playing and _has_video_loaded and _ui_auto_hide_armed:
+		_ui_auto_hide_armed = false
+		if ui_anchor != null and ui_anchor.visible and not _webview_open:
+			_ui_auto_hide_countdown_active = true
+			_ui_auto_hide_elapsed = 0.0
+	elif not playing and _ui_auto_hide_countdown_active:
+		_cancel_ui_auto_hide()
 	state_updated.emit(playback_state, playing)
 	if not _jf_item_id.is_empty() and _jellyfin != null:
 		if _exo_plugin != null:
@@ -1851,6 +1957,7 @@ func smb_play(server_input: String, username: String, password: String, share: S
 	_last_smb_share = share
 	_last_smb_dir = "" if last_slash < 0 else norm_rel.left(last_slash)
 	_has_video_loaded = true
+	_arm_ui_auto_hide()
 	current_title = display_name if not display_name.is_empty() else rel_path.get_file()
 	_auto_detect_format(current_title)
 	_apply_projection_visibility()
@@ -2091,11 +2198,13 @@ func set_subtitle_size(scale_val: float) -> void:
 		_subtitle_label.pixel_size = SUBTITLE_BASE_PIXEL_SIZE * subtitle_size
 	_apply_subtitle_sprite_scale()
 	_save_view_settings()
+	player_controls_synced.emit()
 
 func set_subtitle_pos_y(angle_deg: float) -> void:
 	subtitle_pos_deg = clampf(angle_deg, SUBTITLE_MIN_DEG, SUBTITLE_MAX_DEG)
 	_apply_subtitle_transform()
 	_save_view_settings()
+	player_controls_synced.emit()
 
 func _apply_subtitle_color() -> void:
 	var col: Color = SUBTITLE_COLORS.get(subtitle_color_key, Color.WHITE)

@@ -1,6 +1,24 @@
 PW VR Player - Changelog
 ========================
 
+v1.3.0 (2026-12-29)
+-------------------
+Windows OpenXR — True 4K-Per-Eye GPU Zero-Copy:
+- Implemented Vulkan-to-OpenGL GPU-to-GPU zero-copy VRAM sharing (VK_KHR_external_memory_win32 + GL_EXT_memory_object_win32 + RenderingDevice.texture_create_from_extension), raising the Windows video resolution cap to 8K total (true 4K per eye) with zero CPU/PCIe copy and automatic PBO fallback in non-XR mode.
+- Set Windows OpenXR render target multiplier to 1.0 (Meta Quest 3 remains at 1.5).
+
+Windows Desktop Window, Mouse & Keyboard Controls:
+- Replaced VR view mirroring on the Windows desktop window with the full live main UI (Player, Network, Local Files, Stream URL) by isolating OpenXR into a dedicated SubViewport.
+- Added full desktop mouse, scroll wheel, and keyboard input forwarding with priority over active VR controllers so desktop clicks work reliably while controllers are active.
+- Moving the mouse inside the Windows desktop window now shows the main UI in VR along with a live moving mouse cursor; moving the mouse out hides the VR UI after 5 seconds while a video is loaded (main UI stays always visible in VR when no video is loaded).
+- Added Windows keyboard bindings: Left/Right (Backward -10s / Forward +30s), PgUp or Ctrl+Left (Previous), PgDn or Ctrl+Right (Next), Esc (Close Video), Home (Re-Center), and Up/Down (Subtitle Pos Y).
+- Auto-hides both Windows VR controllers after 5 seconds of inactivity during video playback, waking immediately on any controller movement or button press.
+
+Cross-Platform UI & Playback Improvements (Windows & Quest 3):
+- Added Previous and Next buttons to the main UI play control row (before -10s and after +30s), localized in English, Chinese, and Spanish.
+- Added 5-second auto-hide for the main UI after video playback starts if no controller button press or hand pinch occurs.
+- Greyed out and disabled the "Close Video" button whenever no video is loaded.
+
 v1.2.0 (2026-12-28)
 -------------------
 Windows OpenXR (PCVR) Port:

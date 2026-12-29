@@ -9,6 +9,8 @@ var _tex: ImageTexture
 var _tex_rd: Texture2DRD
 var _rd: RenderingDevice = null
 var _rd_tex_rid: RID = RID()
+var _zc_rids: Array[RID] = []
+var _zc_gen: int = 0
 var _quad_mesh_inst: MeshInstance3D
 var _quad_mesh: QuadMesh
 var _cyl_mesh_inst: MeshInstance3D
@@ -28,7 +30,18 @@ func _ready() -> void:
 	hide_all()
 
 func _exit_tree() -> void:
+	_free_zc_textures()
 	_free_rd_texture()
+
+func _free_zc_textures() -> void:
+	if _tex_rd != null:
+		_tex_rd.texture_rd_rid = RID()
+	if _rd != null:
+		for rid in _zc_rids:
+			if rid.is_valid():
+				_rd.free_rid(rid)
+	_zc_rids.clear()
+	_zc_gen = 0
 
 func _free_rd_texture() -> void:
 	if _tex_rd != null:
@@ -36,6 +49,24 @@ func _free_rd_texture() -> void:
 	if _rd != null and _rd_tex_rid.is_valid():
 		_rd.free_rid(_rd_tex_rid)
 		_rd_tex_rid = RID()
+
+func configure_player_vulkan(win_player: Object) -> bool:
+	if win_player == null:
+		return false
+	if _rd == null:
+		_rd = RenderingServer.get_rendering_device()
+	if _rd == null:
+		return false
+	var vk_phys: int = int(_rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_PHYSICAL_DEVICE, RID(), 0))
+	var vk_dev: int = int(_rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_LOGICAL_DEVICE, RID(), 0))
+	if vk_phys == 0 or vk_dev == 0:
+		return false
+	var ok: bool = bool(win_player.call("configure_vulkan", vk_phys, vk_dev))
+	if ok:
+		print("PWWinPlayer Vulkan-GL GPU zero-copy enabled (up to 8K / 4K per eye)")
+	else:
+		print("PWWinPlayer Vulkan external memory unavailable (non-XR mode) — using PBO fallback")
+	return ok
 
 func _build_shader_material() -> void:
 	var sh := Shader.new()
@@ -240,9 +271,61 @@ func _ensure_rd_texture(w: int, h: int) -> bool:
 		_mat.set_shader_parameter("bgra_swizzle", false)
 	return true
 
+func _ensure_zc_textures(win_player: Object, w: int, h: int) -> bool:
+	if _rd == null or win_player == null:
+		return false
+	var gen: int = int(win_player.call("get_zc_generation"))
+	if gen <= 0:
+		return false
+	if gen == _zc_gen and _zc_rids.size() == 2 and _zc_rids[0].is_valid() and _zc_rids[1].is_valid():
+		return true
+	var img0: int = int(win_player.call("get_zc_vk_image", 0))
+	var img1: int = int(win_player.call("get_zc_vk_image", 1))
+	if img0 == 0 or img1 == 0:
+		return false
+	_free_zc_textures()
+	_free_rd_texture()
+	var usage := RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT | RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
+	var rid0 := _rd.texture_create_from_extension(
+		RenderingDevice.TEXTURE_TYPE_2D,
+		RenderingDevice.DATA_FORMAT_R8G8B8A8_SRGB,
+		RenderingDevice.TEXTURE_SAMPLES_1,
+		usage,
+		img0, w, h, 1, 1, 1
+	)
+	var rid1 := _rd.texture_create_from_extension(
+		RenderingDevice.TEXTURE_TYPE_2D,
+		RenderingDevice.DATA_FORMAT_R8G8B8A8_SRGB,
+		RenderingDevice.TEXTURE_SAMPLES_1,
+		usage,
+		img1, w, h, 1, 1, 1
+	)
+	if not rid0.is_valid() or not rid1.is_valid():
+		if rid0.is_valid():
+			_rd.free_rid(rid0)
+		if rid1.is_valid():
+			_rd.free_rid(rid1)
+		return false
+	_zc_rids = [rid0, rid1]
+	_zc_gen = gen
+	_tex_w = w
+	_tex_h = h
+	if _tex_rd == null:
+		_tex_rd = Texture2DRD.new()
+	if _mat:
+		_mat.set_shader_parameter("video_tex", _tex_rd)
+		_mat.set_shader_parameter("bgra_swizzle", false)
+	win_player.call("ack_zc_generation", gen)
+	return true
+
 func update_from_player(win_player: Object, w: int, h: int) -> void:
 	if win_player == null or w <= 0 or h <= 0:
 		return
+	if _rd != null and bool(win_player.call("is_zero_copy_active")):
+		if _ensure_zc_textures(win_player, w, h):
+			var slot: int = clampi(int(win_player.call("get_zc_active_slot")), 0, 1)
+			_tex_rd.texture_rd_rid = _zc_rids[slot]
+			return
 	if _rd != null and _ensure_rd_texture(w, h):
 		if bool(win_player.call("upload_frame_to_rd", _rd, _rd_tex_rid)):
 			return
@@ -253,7 +336,8 @@ func update_frame(w: int, h: int, bgra_bytes: PackedByteArray) -> void:
 	if w <= 0 or h <= 0 or bgra_bytes.size() != w * h * 4:
 		return
 	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, bgra_bytes)
-	if w != _tex_w or h != _tex_h or _tex == null or _rd_tex_rid.is_valid():
+	if w != _tex_w or h != _tex_h or _tex == null or _rd_tex_rid.is_valid() or not _zc_rids.is_empty():
+		_free_zc_textures()
 		_free_rd_texture()
 		_tex_w = w
 		_tex_h = h
@@ -265,6 +349,7 @@ func update_frame(w: int, h: int, bgra_bytes: PackedByteArray) -> void:
 		_tex.update(img)
 
 func clear_frame() -> void:
+	_free_zc_textures()
 	_free_rd_texture()
 	_tex_w = 0
 	_tex_h = 0

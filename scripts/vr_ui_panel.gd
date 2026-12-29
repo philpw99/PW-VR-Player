@@ -34,6 +34,7 @@ var _video_h: int = 0
 var _video_codec: String = ""
 var _audio_codec: String = ""
 var _passthrough_btn: Button
+var _close_video_btn: Button
 var _tab_bar_btns: Array[Button] = []
 var _pages: Array[Control] = []
 var _main_panel_bg: PanelContainer
@@ -259,15 +260,12 @@ func attach_controller(pc: PlayerController) -> void:
 	pc.jellyfin_cast_started.connect(_on_jellyfin_cast_started)
 	pc.environment_changed.connect(_on_environment_changed)
 	pc.settings_changed.connect(_on_settings_changed)
+	pc.player_controls_synced.connect(_sync_player_controls)
 	pc.language_changed.connect(set_language)
 	_on_settings_changed(pc.projection_mode, pc.get_active_sub_mode(), pc.stereo_mode, pc.swap_eyes)
 	_on_environment_changed(pc.passthrough_enabled)
 	set_language(pc.language)
-	if _sub_size_slider:
-		_sub_size_slider.set_value_no_signal(pc.subtitle_size)
-	if _sub_pos_slider:
-		_sub_pos_slider.set_value_no_signal(pc.subtitle_pos_deg)
-	_update_sub_pos_label(pc.subtitle_pos_deg)
+	_sync_player_controls()
 	_on_subtitle_color_changed(pc.subtitle_color_key)
 	if _web_url_input and not pc.get_webview_last_url().is_empty():
 		_web_url_input.text = pc.get_webview_last_url()
@@ -284,6 +282,30 @@ func attach_controller(pc: PlayerController) -> void:
 	if bool(jf_cfg.get("connected", false)):
 		_on_jellyfin_state_changed(true, "Connected (WebSocket) • Ready for Jellyfin Cast")
 	_refresh_battery_label()
+	_refresh_close_video_btn()
+
+func _sync_player_controls() -> void:
+	if controller == null:
+		return
+	if _loop_btn:
+		_loop_btn.set_pressed_no_signal(controller.looping_enabled)
+		_loop_btn.text = _tr("loop_on") if controller.looping_enabled else _tr("loop_off")
+	if _speed_dropdown:
+		var speeds := [0.5, 1.0, 1.25, 1.5, 2.0]
+		for idx in range(speeds.size()):
+			if absf(speeds[idx] - controller.playback_speed) < 0.02:
+				if _speed_dropdown.selected != idx:
+					_speed_dropdown.select(idx)
+				break
+	if _size_slider:
+		_size_slider.set_value_no_signal(controller.screen_scale)
+	if _dist_slider:
+		_dist_slider.set_value_no_signal(controller.screen_distance)
+	if _sub_size_slider:
+		_sub_size_slider.set_value_no_signal(controller.subtitle_size)
+	if _sub_pos_slider:
+		_sub_pos_slider.set_value_no_signal(controller.subtitle_pos_deg)
+	_update_sub_pos_label(controller.subtitle_pos_deg)
 
 func _build_theme() -> void:
 	var th := Theme.new()
@@ -314,13 +336,19 @@ func _build_theme() -> void:
 	btn_press.bg_color = Color(0.18, 0.50, 0.80, 1.0)
 	btn_press.border_color = Color(0.55, 0.90, 1.0, 1.0)
 
+	var btn_disabled := btn_norm.duplicate() as StyleBoxFlat
+	btn_disabled.bg_color = Color(0.11, 0.13, 0.18, 0.65)
+	btn_disabled.border_color = Color(0.22, 0.26, 0.34, 0.45)
+
 	th.set_stylebox("normal", "Button", btn_norm)
 	th.set_stylebox("hover", "Button", btn_hover)
 	th.set_stylebox("pressed", "Button", btn_press)
 	th.set_stylebox("focus", "Button", btn_hover)
+	th.set_stylebox("disabled", "Button", btn_disabled)
 	th.set_color("font_color", "Button", Color(0.95, 0.97, 1.0))
 	th.set_color("font_hover_color", "Button", Color(1.0, 1.0, 1.0))
 	th.set_color("font_pressed_color", "Button", Color(1.0, 1.0, 1.0))
+	th.set_color("font_disabled_color", "Button", Color(0.46, 0.51, 0.60, 0.78))
 
 	th.set_stylebox("normal", "OptionButton", btn_norm)
 	th.set_stylebox("hover", "OptionButton", btn_hover)
@@ -382,10 +410,10 @@ func _build_theme() -> void:
 	theme = th
 
 func _build_ui() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	var bg := PanelContainer.new()
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_main_panel_bg = bg
 	var bg_style := StyleBoxFlat.new()
 	bg_style.bg_color = Color(0.06, 0.08, 0.12, 0.94)
@@ -446,10 +474,11 @@ func _build_ui() -> void:
 	_passthrough_btn.pressed.connect(func(): if controller: controller.toggle_passthrough())
 	header.add_child(_passthrough_btn)
 
-	var close_btn := Button.new()
-	_bind_tr(close_btn, "close_video")
-	close_btn.pressed.connect(func(): if controller: controller.close_video())
-	header.add_child(close_btn)
+	_close_video_btn = Button.new()
+	_bind_tr(_close_video_btn, "close_video")
+	_close_video_btn.pressed.connect(func(): if controller: controller.close_video())
+	header.add_child(_close_video_btn)
+	_refresh_close_video_btn()
 
 	var recenter_btn := Button.new()
 	_bind_tr(recenter_btn, "recenter")
@@ -675,6 +704,7 @@ func _build_ui() -> void:
 	footer.add_child(_fps_label)
 
 	_refresh_battery_label()
+	_refresh_close_video_btn()
 	_build_webview_overlay()
 	_select_tab(0)
 
@@ -767,33 +797,45 @@ func _build_player_page(parent: Control) -> Control:
 
 	# Transport buttons + Speed selector to the right of Loop
 	var transport := HBoxContainer.new()
-	transport.add_theme_constant_override("separation", 14)
+	transport.add_theme_constant_override("separation", 10)
 	transport.alignment = BoxContainer.ALIGNMENT_CENTER
 	page.add_child(transport)
 
+	var prev_btn := Button.new()
+	_bind_tr(prev_btn, "prev_video")
+	prev_btn.custom_minimum_size = Vector2(138, 56)
+	prev_btn.pressed.connect(func(): if controller: controller.play_previous_in_folder())
+	transport.add_child(prev_btn)
+
 	var rw_btn := Button.new()
 	rw_btn.text = "−10s"
-	rw_btn.custom_minimum_size = Vector2(110, 58)
+	rw_btn.custom_minimum_size = Vector2(96, 56)
 	rw_btn.pressed.connect(func(): if controller: controller.seek_relative(-10000))
 	transport.add_child(rw_btn)
 
 	_play_btn = Button.new()
 	_play_btn.text = _tr("play")
-	_play_btn.custom_minimum_size = Vector2(190, 60)
+	_play_btn.custom_minimum_size = Vector2(178, 58)
 	_play_btn.add_theme_font_size_override("font_size", 24)
 	_play_btn.pressed.connect(func(): if controller: controller.toggle_play_pause())
 	transport.add_child(_play_btn)
 
 	var ff_btn := Button.new()
 	ff_btn.text = "+30s"
-	ff_btn.custom_minimum_size = Vector2(110, 56)
+	ff_btn.custom_minimum_size = Vector2(96, 56)
 	ff_btn.pressed.connect(func(): if controller: controller.seek_relative(30000))
 	transport.add_child(ff_btn)
+
+	var next_btn := Button.new()
+	_bind_tr(next_btn, "next_video")
+	next_btn.custom_minimum_size = Vector2(118, 56)
+	next_btn.pressed.connect(func(): if controller: controller.play_next_in_folder())
+	transport.add_child(next_btn)
 
 	_loop_btn = Button.new()
 	_loop_btn.text = _tr("loop_off")
 	_loop_btn.toggle_mode = true
-	_loop_btn.custom_minimum_size = Vector2(130, 56)
+	_loop_btn.custom_minimum_size = Vector2(124, 56)
 	_loop_btn.toggled.connect(func(on: bool):
 		_loop_btn.text = _tr("loop_on") if on else _tr("loop_off")
 		if controller: controller.set_looping(on)
@@ -1427,7 +1469,7 @@ func _on_subtitle_color_changed(color_key: String) -> void:
 			b.set_pressed_no_signal(k == norm)
 
 func _on_smb_sub_list_received(result: Dictionary) -> void:
-	if _sub_picker_list == null:
+	if _sub_picker_list == null or _sub_picker_panel == null or not _sub_picker_panel.visible:
 		return
 	for child in _sub_picker_list.get_children():
 		child.queue_free()
@@ -3286,12 +3328,20 @@ func _refresh_media_badge() -> void:
 		parts.append(_audio_codec)
 	_res_label.text = "  •  ".join(parts) if not parts.is_empty() else _tr("ready")
 
+func _refresh_close_video_btn() -> void:
+	if _close_video_btn == null:
+		return
+	var has_vid := _has_loaded_title or (controller != null and controller._has_video_loaded)
+	_close_video_btn.disabled = not has_vid
+	_close_video_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if has_vid else Color(0.55, 0.58, 0.64, 0.72)
+
 func _on_video_info_updated(title: String, w: int, h: int) -> void:
 	_has_loaded_title = not title.is_empty()
 	_title_label.text = title
 	_video_w = w
 	_video_h = h
 	_refresh_media_badge()
+	_refresh_close_video_btn()
 
 func _on_codec_info_updated(v_codec: String, a_codec: String) -> void:
 	_video_codec = v_codec
@@ -3307,6 +3357,7 @@ func _on_video_closed() -> void:
 	_audio_codec = ""
 	_last_state = "idle"
 	_refresh_media_badge()
+	_refresh_close_video_btn()
 	update_timeline(0, 0, false)
 
 func _on_state_updated(state: String, playing: bool) -> void:
@@ -4237,5 +4288,6 @@ func _apply_language() -> void:
 
 	_on_settings_changed(_last_proj, _last_sub_mode, _last_stereo, _last_swap)
 	_refresh_battery_label()
+	_refresh_close_video_btn()
 	_refresh_history_ui()
 	_refresh_web_history_ui()

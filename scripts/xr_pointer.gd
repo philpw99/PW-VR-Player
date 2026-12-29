@@ -11,6 +11,7 @@ signal drag_updated(pointer: Node, dragging: bool, origin: Vector3, forward: Vec
 signal scroll_updated(hover_pos: Vector2, hovering_ui: bool, scroll_delta_px: float)
 signal seek_requested(delta_ms: int)
 signal webview_resize_updated(pointer: Node, resizing: bool, edge: Vector2i, origin: Vector3, forward: Vector3)
+signal user_button_or_pinch_pressed
 
 @export var is_left: bool = false
 @export var max_distance: float = 8.0
@@ -56,8 +57,18 @@ var _stick_seek_dir: int = 0
 var _stick_seek_repeat_timer: float = 0.0
 var webview_resize_enabled: bool = false
 var external_interaction_active: bool = false
+var hide_controller_visuals: bool = false
+var desktop_mouse_priority: bool = false
 var _resizing_border: bool = false
 var _resize_edge: Vector2i = Vector2i.ZERO
+var _idle_ref_valid: bool = false
+var _idle_ref_pos: Vector3 = Vector3.ZERO
+var _idle_ref_quat: Quaternion = Quaternion.IDENTITY
+var _ctrl_activity_flag: bool = false
+
+const CTRL_IDLE_MOVE_POS_THRESH := 0.015
+const CTRL_IDLE_MOVE_ANGLE_THRESH := 0.045
+const CTRL_IDLE_ANALOG_THRESH := 0.25
 
 const PINCH_ON_DIST := 0.026
 const PINCH_OFF_DIST := 0.040
@@ -297,10 +308,17 @@ func _create_hand_visuals() -> void:
 func _on_controller_button_pressed(action_name: String) -> void:
 	if _using_hand:
 		return
+	_ctrl_activity_flag = true
+	user_button_or_pinch_pressed.emit()
 	if action_name == "ax_button" or action_name == "primary_click":
 		primary_pressed.emit()
 	elif action_name == "by_button" or action_name == "secondary_click":
 		secondary_pressed.emit()
+
+func consume_controller_activity() -> bool:
+	var had := _ctrl_activity_flag
+	_ctrl_activity_flag = false
+	return had
 
 func _get_hand_tracker() -> XRHandTracker:
 	var tracker_name := "/user/hand_tracker/left" if is_left else "/user/hand_tracker/right"
@@ -498,8 +516,6 @@ func _process(delta: float) -> void:
 		if not _controller_model_styled and controller_model_node and controller_model_node.has_method("has_render_model_node"):
 			if controller_model_node.call("has_render_model_node"):
 				_style_controller_render_model()
-		if controller_mesh:
-			controller_mesh.visible = true
 		if hand_tracker_node:
 			hand_tracker_node.visible = false
 		_hand_joints_root.visible = false
@@ -515,17 +531,35 @@ func _process(delta: float) -> void:
 					var best_aim := _get_tracker_best_pose_world(pt, [&"aim", &"default", &"grip"])
 					if bool(best_aim["valid"]):
 						aim_xf = best_aim["xform"]
+			# Track controller motion & analog input so Windows can auto-hide idle controllers during playback.
+			var cur_pos := aim_xf.origin
+			var cur_quat := aim_xf.basis.get_rotation_quaternion().normalized()
+			if not _idle_ref_valid:
+				_idle_ref_valid = true
+				_idle_ref_pos = cur_pos
+				_idle_ref_quat = cur_quat
+			elif cur_pos.distance_to(_idle_ref_pos) > CTRL_IDLE_MOVE_POS_THRESH or cur_quat.angle_to(_idle_ref_quat) > CTRL_IDLE_MOVE_ANGLE_THRESH:
+				_idle_ref_pos = cur_pos
+				_idle_ref_quat = cur_quat
+				_ctrl_activity_flag = true
+			if _controller.get_float("trigger") > CTRL_IDLE_ANALOG_THRESH or _controller.get_float("grip") > CTRL_IDLE_ANALOG_THRESH or _controller.get_vector2("primary").length() > CTRL_IDLE_ANALOG_THRESH:
+				_ctrl_activity_flag = true
 			if _fallback_ctrl_root:
-				_fallback_ctrl_root.visible = not _controller_model_styled
+				_fallback_ctrl_root.visible = (not _controller_model_styled) and (not hide_controller_visuals)
 				if grip_node != null and grip_node.get_is_active() and grip_node.get_has_tracking_data() and grip_node.position.length_squared() >= 0.0001:
 					_fallback_ctrl_root.global_transform = grip_node.global_transform
 				else:
 					_fallback_ctrl_root.global_transform = aim_xf
+		if controller_mesh:
+			controller_mesh.visible = not (_is_windows and hide_controller_visuals)
 		origin = aim_xf.origin
 		forward = -aim_xf.basis.z.normalized()
 		pressed = _controller.get_float("trigger") > 0.65 or _controller.is_button_pressed("trigger_click") or _controller.is_button_pressed("select_button")
 		gripping = _controller.get_float("grip") > 0.65 or _controller.is_button_pressed("grip_click") or _controller.is_button_pressed("squeeze")
+		if pressed or gripping:
+			_ctrl_activity_flag = true
 	else:
+		_idle_ref_valid = false
 		_using_hand = false
 		_hand_pinching = false
 		_suppress_click_until_release = false
@@ -567,6 +601,8 @@ func _process(delta: float) -> void:
 		return
 
 	_hand_pinching = _using_hand and pressed
+	if (pressed and not _was_any_pressed) or (gripping and not _was_gripping):
+		user_button_or_pinch_pressed.emit()
 	if not pressed:
 		_suppress_click_until_release = false
 	var effective_pressed := pressed and not _suppress_click_until_release
@@ -617,9 +653,10 @@ func _process(delta: float) -> void:
 	_hovering_ui = hitting or on_resize_border
 
 	# Show laser beam & cursor when pointing at UI, resizing border, dragging surface, or holding controller.
-	var show_ray := gripping or hitting or on_resize_border or (not _using_hand and ui_panel_node and ui_panel_node.visible)
+	var suppress_ctrl_ray := _is_windows and (not _using_hand) and hide_controller_visuals
+	var show_ray := (not suppress_ctrl_ray) and (gripping or hitting or on_resize_border or (not _using_hand and ui_panel_node and ui_panel_node.visible))
 	_ray_mesh.visible = show_ray
-	_dot_mesh.visible = (hitting or on_resize_border) and not gripping
+	_dot_mesh.visible = (not suppress_ctrl_ray) and (hitting or on_resize_border) and not gripping
 
 	if show_ray:
 		var mid := origin + forward * (hit_dist * 0.5)
@@ -678,11 +715,16 @@ func _process(delta: float) -> void:
 		_dot_material.albedo_color = Color(0.35, 0.95, 0.65, 1.0) if effective_pressed else Color(1.0, 1.0, 1.0, 1.0)
 		_dot_mesh.scale = Vector3.ONE * (1.25 if effective_pressed else 1.0)
 
-		_send_mouse_motion(hit_uv)
+		var allow_hover_motion := (not desktop_mouse_priority) and (not suppress_ctrl_ray)
+		var uv_moved := _last_uv.x < 0.0 or hit_uv.distance_to(_last_uv) > 0.0008
 		if effective_pressed != _was_pressed:
+			_send_mouse_motion(hit_uv)
 			_send_mouse_button(hit_uv, effective_pressed)
 			_was_pressed = effective_pressed
-		_last_uv = hit_uv
+			_last_uv = hit_uv
+		elif effective_pressed or (allow_hover_motion and uv_moved):
+			_send_mouse_motion(hit_uv)
+			_last_uv = hit_uv
 	else:
 		# Fresh trigger/pinch outside the UI toggles the UI closed (or back open if hidden).
 		# In hand tracking mode when UI is hidden, require BOTH hands pinching (handled in main.gd)

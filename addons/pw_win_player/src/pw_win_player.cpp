@@ -42,9 +42,16 @@
 #define GL_STREAM_READ 0x88E1
 #define GL_MAP_READ_BIT 0x0001
 #endif
+#ifndef GL_TEXTURE_TILING_EXT
+#define GL_TEXTURE_TILING_EXT 0x9580
+#define GL_DEDICATED_MEMORY_OBJECT_EXT 0x9581
+#define GL_OPTIMAL_TILING_EXT 0x9584
+#define GL_HANDLE_TYPE_OPAQUE_WIN32_EXT 0x9587
+#endif
 
 typedef ptrdiff_t GLintptr_t;
 typedef ptrdiff_t GLsizeiptr_t;
+typedef uint64_t GLuint64_t;
 typedef void (APIENTRY *PFN_glGenFramebuffers)(GLsizei n, GLuint *framebuffers);
 typedef void (APIENTRY *PFN_glBindFramebuffer)(GLenum target, GLuint framebuffer);
 typedef void (APIENTRY *PFN_glFramebufferTexture2D)(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level);
@@ -56,6 +63,170 @@ typedef void (APIENTRY *PFN_glBufferData)(GLenum target, GLsizeiptr_t size, cons
 typedef void *(APIENTRY *PFN_glMapBufferRange)(GLenum target, GLintptr_t offset, GLsizeiptr_t length, GLbitfield access);
 typedef GLboolean (APIENTRY *PFN_glUnmapBuffer)(GLenum target);
 typedef void (APIENTRY *PFN_glDeleteBuffers)(GLsizei n, const GLuint *buffers);
+typedef void (APIENTRY *PFN_glCreateMemoryObjectsEXT)(GLsizei n, GLuint *memoryObjects);
+typedef void (APIENTRY *PFN_glDeleteMemoryObjectsEXT)(GLsizei n, const GLuint *memoryObjects);
+typedef void (APIENTRY *PFN_glMemoryObjectParameterivEXT)(GLuint memoryObject, GLenum pname, const GLint *params);
+typedef void (APIENTRY *PFN_glImportMemoryWin32HandleEXT)(GLuint memory, GLuint64_t size, GLenum handleType, void *handle);
+typedef void (APIENTRY *PFN_glTexStorageMem2DEXT)(GLenum target, GLsizei levels, GLenum internalFormat, GLsizei width, GLsizei height, GLuint memory, GLuint64_t offset);
+
+// Minimal Vulkan 1.1 + VK_KHR_external_memory_win32 C ABI definitions (zero external SDK dependency)
+namespace vkmin {
+    using VkPhysicalDevice = void *;
+    using VkDevice = void *;
+    using VkImage = uint64_t;
+    using VkDeviceMemory = uint64_t;
+    using VkResult = int32_t;
+    using PFN_vkVoidFunction = void (APIENTRY *)();
+
+    static constexpr VkResult VK_SUCCESS = 0;
+    static constexpr uint32_t VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO = 5;
+    static constexpr uint32_t VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO = 14;
+    static constexpr uint32_t VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO = 1000072001;
+    static constexpr uint32_t VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO = 1000072002;
+    static constexpr uint32_t VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR = 1000073003;
+    static constexpr uint32_t VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO = 1000127001;
+
+    static constexpr uint32_t VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT = 0x00000008;
+    static constexpr uint32_t VK_IMAGE_TYPE_2D = 1;
+    static constexpr uint32_t VK_FORMAT_R8G8B8A8_SRGB = 43;
+    static constexpr uint32_t VK_SAMPLE_COUNT_1_BIT = 1;
+    static constexpr uint32_t VK_IMAGE_TILING_OPTIMAL = 0;
+    static constexpr uint32_t VK_IMAGE_USAGE_TRANSFER_SRC_BIT = 0x00000001;
+    static constexpr uint32_t VK_IMAGE_USAGE_TRANSFER_DST_BIT = 0x00000002;
+    static constexpr uint32_t VK_IMAGE_USAGE_SAMPLED_BIT = 0x00000004;
+    static constexpr uint32_t VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT = 0x00000010;
+    static constexpr uint32_t VK_SHARING_MODE_EXCLUSIVE = 0;
+    static constexpr uint32_t VK_IMAGE_LAYOUT_UNDEFINED = 0;
+    static constexpr uint32_t VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT = 0x00000001;
+    static constexpr uint32_t VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT = 0x00000002;
+
+    struct VkExtent3D { uint32_t width, height, depth; };
+    struct VkExternalMemoryImageCreateInfo {
+        uint32_t sType;
+        const void *pNext;
+        uint32_t handleTypes;
+    };
+    struct VkImageCreateInfo {
+        uint32_t sType;
+        const void *pNext;
+        uint32_t flags;
+        uint32_t imageType;
+        uint32_t format;
+        VkExtent3D extent;
+        uint32_t mipLevels;
+        uint32_t arrayLayers;
+        uint32_t samples;
+        uint32_t tiling;
+        uint32_t usage;
+        uint32_t sharingMode;
+        uint32_t queueFamilyIndexCount;
+        const uint32_t *pQueueFamilyIndices;
+        uint32_t initialLayout;
+    };
+    struct VkMemoryRequirements {
+        uint64_t size;
+        uint64_t alignment;
+        uint32_t memoryTypeBits;
+    };
+    struct VkMemoryDedicatedAllocateInfo {
+        uint32_t sType;
+        const void *pNext;
+        VkImage image;
+        uint64_t buffer;
+    };
+    struct VkExportMemoryAllocateInfo {
+        uint32_t sType;
+        const void *pNext;
+        uint32_t handleTypes;
+    };
+    struct VkMemoryAllocateInfo {
+        uint32_t sType;
+        const void *pNext;
+        uint64_t allocationSize;
+        uint32_t memoryTypeIndex;
+    };
+    struct VkMemoryGetWin32HandleInfoKHR {
+        uint32_t sType;
+        const void *pNext;
+        VkDeviceMemory memory;
+        uint32_t handleType;
+    };
+    struct VkMemoryType { uint32_t propertyFlags; uint32_t heapIndex; };
+    struct VkMemoryHeap { uint64_t size; uint32_t flags; };
+    struct VkPhysicalDeviceMemoryProperties {
+        uint32_t memoryTypeCount;
+        VkMemoryType memoryTypes[32];
+        uint32_t memoryHeapCount;
+        VkMemoryHeap memoryHeaps[16];
+    };
+
+    using PFN_vkGetDeviceProcAddr = PFN_vkVoidFunction (APIENTRY *)(VkDevice, const char *);
+    using PFN_vkGetPhysicalDeviceMemoryProperties = void (APIENTRY *)(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties *);
+    using PFN_vkCreateImage = VkResult (APIENTRY *)(VkDevice, const VkImageCreateInfo *, const void *, VkImage *);
+    using PFN_vkDestroyImage = void (APIENTRY *)(VkDevice, VkImage, const void *);
+    using PFN_vkGetImageMemoryRequirements = void (APIENTRY *)(VkDevice, VkImage, VkMemoryRequirements *);
+    using PFN_vkAllocateMemory = VkResult (APIENTRY *)(VkDevice, const VkMemoryAllocateInfo *, const void *, VkDeviceMemory *);
+    using PFN_vkFreeMemory = void (APIENTRY *)(VkDevice, VkDeviceMemory, const void *);
+    using PFN_vkBindImageMemory = VkResult (APIENTRY *)(VkDevice, VkImage, VkDeviceMemory, uint64_t);
+    using PFN_vkGetMemoryWin32HandleKHR = VkResult (APIENTRY *)(VkDevice, const VkMemoryGetWin32HandleInfoKHR *, HANDLE *);
+    using PFN_vkDeviceWaitIdle = VkResult (APIENTRY *)(VkDevice);
+}
+
+struct VkSharedApi {
+    HMODULE dll = nullptr;
+    vkmin::VkPhysicalDevice phys = nullptr;
+    vkmin::VkDevice dev = nullptr;
+    vkmin::VkPhysicalDeviceMemoryProperties mem_props = {};
+    vkmin::PFN_vkCreateImage create_image = nullptr;
+    vkmin::PFN_vkDestroyImage destroy_image = nullptr;
+    vkmin::PFN_vkGetImageMemoryRequirements get_img_mem_req = nullptr;
+    vkmin::PFN_vkAllocateMemory alloc_mem = nullptr;
+    vkmin::PFN_vkFreeMemory free_mem = nullptr;
+    vkmin::PFN_vkBindImageMemory bind_img_mem = nullptr;
+    vkmin::PFN_vkGetMemoryWin32HandleKHR get_win32_handle = nullptr;
+    vkmin::PFN_vkDeviceWaitIdle device_wait_idle = nullptr;
+    bool ok = false;
+
+    bool init(uint64_t phys_ptr, uint64_t dev_ptr) {
+        ok = false;
+        if (!phys_ptr || !dev_ptr) return false;
+        if (!dll) dll = LoadLibraryA("vulkan-1.dll");
+        if (!dll) return false;
+        auto get_dev_proc = reinterpret_cast<vkmin::PFN_vkGetDeviceProcAddr>(GetProcAddress(dll, "vkGetDeviceProcAddr"));
+        auto get_mem_props = reinterpret_cast<vkmin::PFN_vkGetPhysicalDeviceMemoryProperties>(GetProcAddress(dll, "vkGetPhysicalDeviceMemoryProperties"));
+        if (!get_dev_proc || !get_mem_props) return false;
+
+        phys = reinterpret_cast<vkmin::VkPhysicalDevice>(static_cast<uintptr_t>(phys_ptr));
+        dev = reinterpret_cast<vkmin::VkDevice>(static_cast<uintptr_t>(dev_ptr));
+        get_mem_props(phys, &mem_props);
+
+        auto dsym = [&](const char *n) { return get_dev_proc(dev, n); };
+        create_image = reinterpret_cast<vkmin::PFN_vkCreateImage>(dsym("vkCreateImage"));
+        destroy_image = reinterpret_cast<vkmin::PFN_vkDestroyImage>(dsym("vkDestroyImage"));
+        get_img_mem_req = reinterpret_cast<vkmin::PFN_vkGetImageMemoryRequirements>(dsym("vkGetImageMemoryRequirements"));
+        alloc_mem = reinterpret_cast<vkmin::PFN_vkAllocateMemory>(dsym("vkAllocateMemory"));
+        free_mem = reinterpret_cast<vkmin::PFN_vkFreeMemory>(dsym("vkFreeMemory"));
+        bind_img_mem = reinterpret_cast<vkmin::PFN_vkBindImageMemory>(dsym("vkBindImageMemory"));
+        get_win32_handle = reinterpret_cast<vkmin::PFN_vkGetMemoryWin32HandleKHR>(dsym("vkGetMemoryWin32HandleKHR"));
+        device_wait_idle = reinterpret_cast<vkmin::PFN_vkDeviceWaitIdle>(dsym("vkDeviceWaitIdle"));
+
+        ok = (create_image && destroy_image && get_img_mem_req && alloc_mem && free_mem && bind_img_mem && get_win32_handle);
+        return ok;
+    }
+
+    uint32_t find_device_local_type(uint32_t type_bits) const {
+        for (uint32_t i = 0; i < mem_props.memoryTypeCount && i < 32; ++i) {
+            if ((type_bits & (1u << i)) && (mem_props.memoryTypes[i].propertyFlags & vkmin::VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+                return i;
+            }
+        }
+        return UINT32_MAX;
+    }
+
+    ~VkSharedApi() {
+        if (dll) { FreeLibrary(dll); dll = nullptr; }
+    }
+};
 
 // Dynamic libmpv function table
 struct MpvApi {
@@ -234,10 +405,42 @@ static void *wgl_get_proc(void *ctx, const char *name) {
 
 class WinMpvPlayer {
 public:
-    static constexpr int MAX_FBO_DIM = 4096;
+    static constexpr int MAX_PBO_DIM = 4096;
+    static constexpr int MAX_ZEROCOPY_DIM = 8192; // Full 8K (4096x4096 / 3840x3840 per eye in VR180 SBS!)
 
     WinMpvPlayer() = default;
     ~WinMpvPlayer() { shutdown(); }
+
+    bool configure_vulkan(uint64_t phys_ptr, uint64_t dev_ptr) {
+        std::lock_guard<std::mutex> lk(vk_mtx_);
+        return vk_.init(phys_ptr, dev_ptr);
+    }
+
+    bool is_zero_copy_active() {
+        std::lock_guard<std::mutex> lk(frame_mtx_);
+        return zc_mode_active_ && zc_gen_ > 0;
+    }
+
+    int64_t get_zc_generation() {
+        std::lock_guard<std::mutex> lk(frame_mtx_);
+        return zc_gen_;
+    }
+
+    uint64_t get_zc_vk_image(int64_t slot) {
+        std::lock_guard<std::mutex> lk(frame_mtx_);
+        if (slot < 0 || slot > 1) return 0;
+        return zc_vk_imgs_[slot];
+    }
+
+    int64_t get_zc_active_slot() {
+        std::lock_guard<std::mutex> lk(frame_mtx_);
+        return zc_active_slot_;
+    }
+
+    void ack_zc_generation(int64_t gen) {
+        std::lock_guard<std::mutex> lk(frame_mtx_);
+        if (gen > zc_acked_gen_) zc_acked_gen_ = gen;
+    }
 
     bool ensure_initialized() {
         std::lock_guard<std::mutex> lk(init_mtx_);
@@ -512,9 +715,11 @@ public:
     std::string get_hwdec_current() { std::lock_guard<std::mutex> lk(state_mtx_); return hwdec_current_; }
     std::string get_perf_stats() {
         std::lock_guard<std::mutex> lk(frame_mtx_);
-        char buf[160];
-        std::snprintf(buf, sizeof(buf), "hwdec=%s pbo=%d render_ms=%.2f map_ms=%.2f",
-                      hwdec_current_.c_str(), using_pbo_ ? 1 : 0, last_render_ms_, last_map_ms_);
+        char buf[192];
+        std::snprintf(buf, sizeof(buf), "hwdec=%s zc=%d pbo=%d res=%lldx%lld render_ms=%.2f map_ms=%.2f",
+                      hwdec_current_.c_str(), zc_mode_active_ ? 1 : 0, using_pbo_ ? 1 : 0,
+                      static_cast<long long>(front_w_), static_cast<long long>(front_h_),
+                      last_render_ms_, last_map_ms_);
         return std::string(buf);
     }
 
@@ -640,7 +845,13 @@ private:
         auto glMapBufferRange_fn = reinterpret_cast<PFN_glMapBufferRange>(wgl_get_proc(ogl, "glMapBufferRange"));
         auto glUnmapBuffer_fn = reinterpret_cast<PFN_glUnmapBuffer>(wgl_get_proc(ogl, "glUnmapBuffer"));
         auto glDeleteBuffers_fn = reinterpret_cast<PFN_glDeleteBuffers>(wgl_get_proc(ogl, "glDeleteBuffers"));
+        auto glCreateMemoryObjectsEXT_fn = reinterpret_cast<PFN_glCreateMemoryObjectsEXT>(wgl_get_proc(ogl, "glCreateMemoryObjectsEXT"));
+        auto glDeleteMemoryObjectsEXT_fn = reinterpret_cast<PFN_glDeleteMemoryObjectsEXT>(wgl_get_proc(ogl, "glDeleteMemoryObjectsEXT"));
+        auto glMemoryObjectParameterivEXT_fn = reinterpret_cast<PFN_glMemoryObjectParameterivEXT>(wgl_get_proc(ogl, "glMemoryObjectParameterivEXT"));
+        auto glImportMemoryWin32HandleEXT_fn = reinterpret_cast<PFN_glImportMemoryWin32HandleEXT>(wgl_get_proc(ogl, "glImportMemoryWin32HandleEXT"));
+        auto glTexStorageMem2DEXT_fn = reinterpret_cast<PFN_glTexStorageMem2DEXT>(wgl_get_proc(ogl, "glTexStorageMem2DEXT"));
         bool has_pbo = (glGenBuffers_fn && glBindBuffer_fn && glBufferData_fn && glMapBufferRange_fn && glUnmapBuffer_fn && glDeleteBuffers_fn);
+        bool has_gl_ext_mem = (glCreateMemoryObjectsEXT_fn && glDeleteMemoryObjectsEXT_fn && glMemoryObjectParameterivEXT_fn && glImportMemoryWin32HandleEXT_fn && glTexStorageMem2DEXT_fn);
         using_pbo_ = has_pbo;
 
         if (!glGenFramebuffers_fn || !glBindFramebuffer_fn || !glFramebufferTexture2D_fn || !glDeleteFramebuffers_fn) {
@@ -677,6 +888,177 @@ private:
         render_init_ok_ = true;
         render_ready_ = true;
         render_cv_.notify_all();
+
+        struct ZcSet {
+            int64_t gen = 0;
+            int w = 0;
+            int h = 0;
+            uint64_t vk_img[2] = {0, 0};
+            uint64_t vk_mem[2] = {0, 0};
+            GLuint gl_mem[2] = {0, 0};
+            GLuint gl_tex[2] = {0, 0};
+            GLuint gl_fbo[2] = {0, 0};
+            std::chrono::steady_clock::time_point retired_at;
+        };
+
+        auto destroy_zc_set = [&](ZcSet &s) {
+            for (int i = 0; i < 2; ++i) {
+                if (s.gl_fbo[i]) { glDeleteFramebuffers_fn(1, &s.gl_fbo[i]); s.gl_fbo[i] = 0; }
+                if (s.gl_tex[i]) { glDeleteTextures(1, &s.gl_tex[i]); s.gl_tex[i] = 0; }
+                if (s.gl_mem[i] && glDeleteMemoryObjectsEXT_fn) { glDeleteMemoryObjectsEXT_fn(1, &s.gl_mem[i]); s.gl_mem[i] = 0; }
+            }
+            std::lock_guard<std::mutex> vlk(vk_mtx_);
+            if (vk_.ok) {
+                for (int i = 0; i < 2; ++i) {
+                    if (s.vk_img[i]) { vk_.destroy_image(vk_.dev, s.vk_img[i], nullptr); s.vk_img[i] = 0; }
+                    if (s.vk_mem[i]) { vk_.free_mem(vk_.dev, s.vk_mem[i], nullptr); s.vk_mem[i] = 0; }
+                }
+            }
+            s.w = s.h = 0;
+            s.gen = 0;
+        };
+
+        auto create_zc_set = [&](int w, int h, int64_t new_gen, ZcSet &out) -> bool {
+            out = ZcSet{};
+            out.gen = new_gen;
+            out.w = w;
+            out.h = h;
+            for (int i = 0; i < 2; ++i) {
+                HANDLE h_mem = nullptr;
+                uint64_t alloc_size = 0;
+                {
+                    std::lock_guard<std::mutex> vlk(vk_mtx_);
+                    if (!vk_.ok) { destroy_zc_set(out); return false; }
+                    vkmin::VkExternalMemoryImageCreateInfo ext_ci = {};
+                    ext_ci.sType = vkmin::VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+                    ext_ci.handleTypes = vkmin::VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+
+                    vkmin::VkImageCreateInfo ici = {};
+                    ici.sType = vkmin::VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+                    ici.pNext = &ext_ci;
+                    ici.flags = vkmin::VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+                    ici.imageType = vkmin::VK_IMAGE_TYPE_2D;
+                    ici.format = vkmin::VK_FORMAT_R8G8B8A8_SRGB;
+                    ici.extent = { static_cast<uint32_t>(w), static_cast<uint32_t>(h), 1u };
+                    ici.mipLevels = 1;
+                    ici.arrayLayers = 1;
+                    ici.samples = vkmin::VK_SAMPLE_COUNT_1_BIT;
+                    ici.tiling = vkmin::VK_IMAGE_TILING_OPTIMAL;
+                    ici.usage = vkmin::VK_IMAGE_USAGE_SAMPLED_BIT | vkmin::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                vkmin::VK_IMAGE_USAGE_TRANSFER_DST_BIT | vkmin::VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+                    ici.sharingMode = vkmin::VK_SHARING_MODE_EXCLUSIVE;
+                    ici.initialLayout = vkmin::VK_IMAGE_LAYOUT_UNDEFINED;
+
+                    if (vk_.create_image(vk_.dev, &ici, nullptr, &out.vk_img[i]) != vkmin::VK_SUCCESS) {
+                        destroy_zc_set(out);
+                        return false;
+                    }
+                    vkmin::VkMemoryRequirements req = {};
+                    vk_.get_img_mem_req(vk_.dev, out.vk_img[i], &req);
+                    uint32_t mtype = vk_.find_device_local_type(req.memoryTypeBits);
+                    if (mtype == UINT32_MAX) {
+                        destroy_zc_set(out);
+                        return false;
+                    }
+                    vkmin::VkMemoryDedicatedAllocateInfo ded_ai = {};
+                    ded_ai.sType = vkmin::VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+                    ded_ai.image = out.vk_img[i];
+
+                    vkmin::VkExportMemoryAllocateInfo exp_ai = {};
+                    exp_ai.sType = vkmin::VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
+                    exp_ai.pNext = &ded_ai;
+                    exp_ai.handleTypes = vkmin::VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+
+                    vkmin::VkMemoryAllocateInfo mai = {};
+                    mai.sType = vkmin::VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+                    mai.pNext = &exp_ai;
+                    mai.allocationSize = req.size;
+                    mai.memoryTypeIndex = mtype;
+                    if (vk_.alloc_mem(vk_.dev, &mai, nullptr, &out.vk_mem[i]) != vkmin::VK_SUCCESS) {
+                        destroy_zc_set(out);
+                        return false;
+                    }
+                    if (vk_.bind_img_mem(vk_.dev, out.vk_img[i], out.vk_mem[i], 0) != vkmin::VK_SUCCESS) {
+                        destroy_zc_set(out);
+                        return false;
+                    }
+                    vkmin::VkMemoryGetWin32HandleInfoKHR ghi = {};
+                    ghi.sType = vkmin::VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR;
+                    ghi.memory = out.vk_mem[i];
+                    ghi.handleType = vkmin::VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+                    if (vk_.get_win32_handle(vk_.dev, &ghi, &h_mem) != vkmin::VK_SUCCESS || !h_mem) {
+                        destroy_zc_set(out);
+                        return false;
+                    }
+                    alloc_size = req.size;
+                }
+
+                // Clear prior GL errors, then import shared VRAM handle into OpenGL
+                while (glGetError() != GL_NO_ERROR) {}
+                glCreateMemoryObjectsEXT_fn(1, &out.gl_mem[i]);
+                GLint dedicated = GL_TRUE;
+                glMemoryObjectParameterivEXT_fn(out.gl_mem[i], GL_DEDICATED_MEMORY_OBJECT_EXT, &dedicated);
+                glImportMemoryWin32HandleEXT_fn(out.gl_mem[i], alloc_size, GL_HANDLE_TYPE_OPAQUE_WIN32_EXT, h_mem);
+                if (glGetError() != GL_NO_ERROR) {
+                    CloseHandle(h_mem);
+                    destroy_zc_set(out);
+                    return false;
+                }
+
+                glGenTextures(1, &out.gl_tex[i]);
+                glBindTexture(GL_TEXTURE_2D, out.gl_tex[i]);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_TILING_EXT, GL_OPTIMAL_TILING_EXT);
+                glTexStorageMem2DEXT_fn(GL_TEXTURE_2D, 1, GL_RGBA8, w, h, out.gl_mem[i], 0);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glBindTexture(GL_TEXTURE_2D, 0);
+                GLenum tex_err = glGetError();
+                // Wait for NVIDIA's threaded GL driver to finish importing before closing the NT handle.
+                glFinish();
+                CloseHandle(h_mem);
+                h_mem = nullptr;
+                if (tex_err != GL_NO_ERROR) {
+                    destroy_zc_set(out);
+                    return false;
+                }
+
+                glGenFramebuffers_fn(1, &out.gl_fbo[i]);
+                glBindFramebuffer_fn(GL_FRAMEBUFFER, out.gl_fbo[i]);
+                glFramebufferTexture2D_fn(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, out.gl_tex[i], 0);
+                bool fbo_ok = !glCheckFramebufferStatus_fn || (glCheckFramebufferStatus_fn(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+                glBindFramebuffer_fn(GL_FRAMEBUFFER, 0);
+                if (!fbo_ok) {
+                    destroy_zc_set(out);
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        ZcSet cur_zc;
+        std::vector<ZcSet> retired_zc;
+        int zc_write = 0;
+        int64_t next_zc_gen = 1;
+        bool zc_failed = false;
+
+        auto prune_retired_zc = [&]() {
+            int64_t acked = 0;
+            {
+                std::lock_guard<std::mutex> flk(frame_mtx_);
+                acked = zc_acked_gen_;
+            }
+            auto now = std::chrono::steady_clock::now();
+            for (size_t i = retired_zc.size(); i > 0; --i) {
+                auto &s = retired_zc[i - 1];
+                auto age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - s.retired_at).count();
+                if (acked > s.gen && age_ms >= 400) {
+                    destroy_zc_set(s);
+                    retired_zc.erase(retired_zc.begin() + static_cast<ptrdiff_t>(i - 1));
+                }
+            }
+        };
 
         GLuint fbo = 0;
         GLuint tex = 0;
@@ -750,6 +1132,7 @@ private:
                 front_h_ = fbo_h;
                 front_rgba_.swap(back_rgba);
                 if (back_rgba.size() != byte_size) back_rgba.resize(byte_size);
+                zc_mode_active_ = false;
                 last_map_ms_ = map_ms;
                 frame_seq_++;
             } else {
@@ -758,6 +1141,7 @@ private:
         };
 
         while (!shutting_down_) {
+            prune_retired_zc();
             bool woke_by_timeout = false;
             {
                 std::unique_lock<std::mutex> rlk(render_mtx_);
@@ -801,12 +1185,86 @@ private:
             }
             if (vw <= 0 || vh <= 0) continue;
 
-            // Cap FBO dimension cleanly while keeping aspect ratio & even dimensions
+            bool vk_ready = false;
+            {
+                std::lock_guard<std::mutex> vlk(vk_mtx_);
+                vk_ready = vk_.ok;
+            }
+            bool want_zc = has_gl_ext_mem && vk_ready && !zc_failed;
+
+            int cap_dim = want_zc ? MAX_ZEROCOPY_DIM : MAX_PBO_DIM;
             int tw = vw;
             int th = vh;
             int max_side = std::max(tw, th);
-            if (max_side > MAX_FBO_DIM) {
-                double sc = static_cast<double>(MAX_FBO_DIM) / static_cast<double>(max_side);
+            if (max_side > cap_dim) {
+                double sc = static_cast<double>(cap_dim) / static_cast<double>(max_side);
+                tw = std::max(2, (static_cast<int>(std::round(tw * sc)) / 2) * 2);
+                th = std::max(2, (static_cast<int>(std::round(th * sc)) / 2) * 2);
+            }
+
+            if (want_zc) {
+                if (cur_zc.w != tw || cur_zc.h != th || cur_zc.gl_fbo[0] == 0) {
+                    ZcSet next_set;
+                    if (create_zc_set(tw, th, next_zc_gen, next_set)) {
+                        next_zc_gen++;
+                        if (cur_zc.gen > 0) {
+                            cur_zc.retired_at = std::chrono::steady_clock::now();
+                            retired_zc.push_back(cur_zc);
+                        }
+                        cur_zc = next_set;
+                        zc_write = 0;
+                        pbo_has_pending = false;
+                    } else {
+                        zc_failed = true;
+                        want_zc = false;
+                    }
+                }
+            }
+
+            if (want_zc) {
+                mpv_opengl_fbo mpv_fbo = {};
+                mpv_fbo.fbo = static_cast<int>(cur_zc.gl_fbo[zc_write]);
+                mpv_fbo.w = tw;
+                mpv_fbo.h = th;
+                mpv_fbo.internal_format = GL_RGBA8;
+                // flip_y = 0 puts top of video at GL row 0 = VRAM offset 0 = Vulkan v=0 (top of image).
+                int flip_y = 0;
+                mpv_render_param rparams[] = {
+                    {MPV_RENDER_PARAM_OPENGL_FBO, &mpv_fbo},
+                    {MPV_RENDER_PARAM_FLIP_Y, &flip_y},
+                    {MPV_RENDER_PARAM_INVALID, nullptr}
+                };
+                auto tr0 = std::chrono::steady_clock::now();
+                if (g_mpv.render_context_render(render_ctx_, rparams) >= 0) {
+                    glFinish(); // Ensure GL writes flush to shared VRAM before Vulkan samples this slot
+                    auto tr1 = std::chrono::steady_clock::now();
+                    double rend_ms = std::chrono::duration<double, std::milli>(tr1 - tr0).count();
+                    if (g_mpv.render_context_report_swap) g_mpv.render_context_report_swap(render_ctx_);
+
+                    {
+                        std::lock_guard<std::mutex> flk(frame_mtx_);
+                        front_w_ = tw;
+                        front_h_ = th;
+                        zc_gen_ = cur_zc.gen;
+                        zc_vk_imgs_[0] = cur_zc.vk_img[0];
+                        zc_vk_imgs_[1] = cur_zc.vk_img[1];
+                        zc_active_slot_ = zc_write;
+                        zc_mode_active_ = true;
+                        last_render_ms_ = rend_ms;
+                        last_map_ms_ = 0.0;
+                        frame_seq_++;
+                    }
+                    zc_write = 1 - zc_write;
+                }
+                continue;
+            }
+
+            // Fallback PBO path (e.g. non-XR desktop preview without VK_KHR_external_memory_win32)
+            tw = vw;
+            th = vh;
+            max_side = std::max(tw, th);
+            if (max_side > MAX_PBO_DIM) {
+                double sc = static_cast<double>(MAX_PBO_DIM) / static_cast<double>(max_side);
                 tw = std::max(2, (static_cast<int>(std::round(tw * sc)) / 2) * 2);
                 th = std::max(2, (static_cast<int>(std::round(th * sc)) / 2) * 2);
             }
@@ -817,7 +1275,6 @@ private:
             mpv_fbo.w = tw;
             mpv_fbo.h = th;
             mpv_fbo.internal_format = GL_RGBA8;
-            // flip_y = 0 renders top-of-video to FBO row 0 so glReadPixels produces a top-down image for Godot.
             int flip_y = 0;
             mpv_render_param rparams[] = {
                 {MPV_RENDER_PARAM_OPENGL_FBO, &mpv_fbo},
@@ -833,7 +1290,6 @@ private:
                     last_render_ms_ = rend_ms;
                 }
                 if (has_pbo) {
-                    // Kick off async GPU->PBO DMA in native GL_BGRA format (no pipeline stall)
                     glBindFramebuffer_fn(GL_FRAMEBUFFER, fbo);
                     glPixelStorei(GL_PACK_ALIGNMENT, 1);
                     glBindBuffer_fn(GL_PIXEL_PACK_BUFFER, pbos[pbo_write]);
@@ -842,7 +1298,6 @@ private:
                     glBindFramebuffer_fn(GL_FRAMEBUFFER, 0);
                     if (g_mpv.render_context_report_swap) g_mpv.render_context_report_swap(render_ctx_);
 
-                    // While the current frame DMAs into pbos[pbo_write], read back the completed previous PBO
                     if (pbo_has_pending) {
                         publish_pbo(pbo_pending_idx);
                     }
@@ -863,11 +1318,19 @@ private:
                     if (back_rgba.size() != static_cast<size_t>(tw) * static_cast<size_t>(th) * 4) {
                         back_rgba.resize(static_cast<size_t>(tw) * static_cast<size_t>(th) * 4);
                     }
+                    zc_mode_active_ = false;
                     frame_seq_++;
                 }
             }
         }
 
+        if (cur_zc.gen > 0 || !retired_zc.empty()) {
+            std::lock_guard<std::mutex> vlk(vk_mtx_);
+            if (vk_.ok && vk_.device_wait_idle) vk_.device_wait_idle(vk_.dev);
+        }
+        if (cur_zc.gen > 0) destroy_zc_set(cur_zc);
+        for (auto &s : retired_zc) destroy_zc_set(s);
+        retired_zc.clear();
         if (has_pbo && (pbos[0] || pbos[1])) glDeleteBuffers_fn(2, pbos);
         if (tex) glDeleteTextures(1, &tex);
         if (fbo) glDeleteFramebuffers_fn(1, &fbo);
@@ -1127,12 +1590,20 @@ private:
     std::string hwdec_current_ = "none";
     std::string last_error_;
 
+    std::mutex vk_mtx_;
+    VkSharedApi vk_;
+
     std::mutex frame_mtx_;
     int64_t frame_seq_ = 0;
     int64_t front_w_ = 0;
     int64_t front_h_ = 0;
     std::vector<uint8_t> front_rgba_;
     bool using_pbo_ = false;
+    bool zc_mode_active_ = false;
+    int64_t zc_gen_ = 0;
+    int64_t zc_acked_gen_ = 0;
+    uint64_t zc_vk_imgs_[2] = {0, 0};
+    int64_t zc_active_slot_ = 0;
     double last_render_ms_ = 0.0;
     double last_map_ms_ = 0.0;
 
@@ -1373,6 +1844,12 @@ enum MethodId : intptr_t {
     M_GET_FRAME_HEIGHT,
     M_GET_FRAME_RGBA,
     M_UPLOAD_FRAME_TO_RD,
+    M_CONFIGURE_VULKAN,
+    M_IS_ZERO_COPY_ACTIVE,
+    M_GET_ZC_GENERATION,
+    M_GET_ZC_VK_IMAGE,
+    M_GET_ZC_ACTIVE_SLOT,
+    M_ACK_ZC_GENERATION,
     M_SHUTDOWN,
 };
 
@@ -1439,6 +1916,26 @@ static void pw_method_call(
             break;
         case M_UPLOAD_FRAME_TO_RD:
             gd_ret_bool(r_return, p_arg_count >= 2 ? upload_cached_pba_to_rd(self, p_args[0], p_args[1]) : false);
+            break;
+        case M_CONFIGURE_VULKAN:
+            gd_ret_bool(r_return, p_arg_count >= 2 ? self->configure_vulkan(
+                static_cast<uint64_t>(gd_var_to_int(p_args[0])),
+                static_cast<uint64_t>(gd_var_to_int(p_args[1]))) : false);
+            break;
+        case M_IS_ZERO_COPY_ACTIVE:
+            gd_ret_bool(r_return, self->is_zero_copy_active());
+            break;
+        case M_GET_ZC_GENERATION:
+            gd_ret_int(r_return, self->get_zc_generation());
+            break;
+        case M_GET_ZC_VK_IMAGE:
+            gd_ret_int(r_return, p_arg_count >= 1 ? static_cast<int64_t>(self->get_zc_vk_image(gd_var_to_int(p_args[0]))) : 0);
+            break;
+        case M_GET_ZC_ACTIVE_SLOT:
+            gd_ret_int(r_return, self->get_zc_active_slot());
+            break;
+        case M_ACK_ZC_GENERATION:
+            if (p_arg_count >= 1) self->ack_zc_generation(gd_var_to_int(p_args[0]));
             break;
         case M_SHUTDOWN: self->shutdown(); break;
     }
@@ -1545,6 +2042,12 @@ static void pw_initialize_level(void * /*userdata*/, GDExtensionInitializationLe
     bind_method(class_sn, "get_frame_height", M_GET_FRAME_HEIGHT, GDEXTENSION_VARIANT_TYPE_INT);
     bind_method(class_sn, "get_frame_rgba", M_GET_FRAME_RGBA, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY);
     bind_method(class_sn, "upload_frame_to_rd", M_UPLOAD_FRAME_TO_RD, GDEXTENSION_VARIANT_TYPE_BOOL, {{"rd", GDEXTENSION_VARIANT_TYPE_OBJECT}, {"tex_rid", GDEXTENSION_VARIANT_TYPE_RID}});
+    bind_method(class_sn, "configure_vulkan", M_CONFIGURE_VULKAN, GDEXTENSION_VARIANT_TYPE_BOOL, {{"vk_phys", GDEXTENSION_VARIANT_TYPE_INT}, {"vk_dev", GDEXTENSION_VARIANT_TYPE_INT}});
+    bind_method(class_sn, "is_zero_copy_active", M_IS_ZERO_COPY_ACTIVE, GDEXTENSION_VARIANT_TYPE_BOOL);
+    bind_method(class_sn, "get_zc_generation", M_GET_ZC_GENERATION, GDEXTENSION_VARIANT_TYPE_INT);
+    bind_method(class_sn, "get_zc_vk_image", M_GET_ZC_VK_IMAGE, GDEXTENSION_VARIANT_TYPE_INT, {{"slot", GDEXTENSION_VARIANT_TYPE_INT}});
+    bind_method(class_sn, "get_zc_active_slot", M_GET_ZC_ACTIVE_SLOT, GDEXTENSION_VARIANT_TYPE_INT);
+    bind_method(class_sn, "ack_zc_generation", M_ACK_ZC_GENERATION, GDEXTENSION_VARIANT_TYPE_NIL, {{"gen", GDEXTENSION_VARIANT_TYPE_INT}});
     bind_method(class_sn, "shutdown", M_SHUTDOWN, GDEXTENSION_VARIANT_TYPE_NIL);
 
     free_sn(parent_sn);
