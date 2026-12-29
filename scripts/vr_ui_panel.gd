@@ -167,10 +167,35 @@ var _url_kb_title_label: Label
 var _shift_on: bool = false
 var _kb_letter_btns: Array[Button] = []
 
-# Network tab sub-panels (SMB & Jellyfin)
+# Network tab sub-panels (SMB, DLNA & Jellyfin)
 var _net_sub_btns: Array[Button] = []
 var _net_sub_pages: Array[Control] = []
 var _net_active_sub: int = 0
+
+# DLNA panel widgets
+var _dlna_scan_btn: Button
+var _dlna_server_scroll: ScrollContainer
+var _dlna_server_list: VBoxContainer
+var _dlna_up_btn: Button
+var _dlna_path_label: Label
+var _dlna_file_scroll: ScrollContainer
+var _dlna_file_list: VBoxContainer
+var _dlna_servers: Array = []
+var _dlna_scanning: bool = false
+var _dlna_scanned_once: bool = false
+var _dlna_cur_server: Dictionary = {}
+var _dlna_nav_stack: Array[Dictionary] = []
+var _dlna_restore_scroll_on_load: bool = false
+var _dlna_target_scroll: int = 0
+var _dlna_scroll_restore_frames: int = 0
+var _show_images: bool = true
+var _show_image_btns: Array[Button] = []
+var _smb_last_items: Array = []
+var _smb_has_items: bool = false
+var _dlna_last_items: Array = []
+var _dlna_has_items: bool = false
+var _win_local_last_items: Array = []
+var _win_local_has_items: bool = false
 
 # Jellyfin Cast tab widgets
 var _jf_server_input: LineEdit
@@ -236,6 +261,10 @@ func _process(delta: float) -> void:
 			_win_local_scroll_save_timer = -1.0
 			_save_win_local_state()
 
+	if _dlna_scroll_restore_frames > 0 and _dlna_file_scroll:
+		_dlna_scroll_restore_frames -= 1
+		_dlna_file_scroll.scroll_vertical = _dlna_target_scroll
+
 func attach_controller(pc: PlayerController) -> void:
 	controller = pc
 	pc.video_info_updated.connect(_on_video_info_updated)
@@ -257,12 +286,18 @@ func attach_controller(pc: PlayerController) -> void:
 	pc.jellyfin_state_changed.connect(_on_jellyfin_state_changed)
 	pc.jellyfin_activity.connect(_on_jellyfin_activity)
 	pc.jellyfin_cast_started.connect(_on_jellyfin_cast_started)
+	pc.dlna_servers_updated.connect(_on_dlna_servers_updated)
+	pc.dlna_browse_received.connect(_on_dlna_browse_received)
 	pc.environment_changed.connect(_on_environment_changed)
 	pc.settings_changed.connect(_on_settings_changed)
 	pc.player_controls_synced.connect(_sync_player_controls)
 	pc.language_changed.connect(set_language)
 	_on_settings_changed(pc.projection_mode, pc.get_active_sub_mode(), pc.stereo_mode, pc.swap_eyes)
 	_on_environment_changed(pc.passthrough_enabled)
+	_show_images = pc.show_images
+	for sib in _show_image_btns:
+		if is_instance_valid(sib):
+			sib.set_pressed_no_signal(_show_images)
 	set_language(pc.language)
 	_sync_player_controls()
 	_on_subtitle_color_changed(pc.subtitle_color_key)
@@ -1611,7 +1646,7 @@ func _build_network_page(parent: Control) -> Control:
 
 	_net_sub_btns.clear()
 	_net_sub_pages.clear()
-	var sub_keys := ["tab_smb", "tab_jellyfin"]
+	var sub_keys := ["tab_smb", "tab_dlna", "tab_jellyfin"]
 	for i in range(sub_keys.size()):
 		var sb := Button.new()
 		_bind_tr(sb, sub_keys[i])
@@ -1635,7 +1670,7 @@ func _build_network_page(parent: Control) -> Control:
 	sub_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sub_bar.add_child(sub_spacer)
 
-	# Connected sub-panel container below SMB / Jellyfin sub-tabs
+	# Connected sub-panel container below SMB / DLNA / Jellyfin sub-tabs
 	var sub_panel := PanelContainer.new()
 	sub_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	var sp_style := StyleBoxFlat.new()
@@ -1662,6 +1697,7 @@ func _build_network_page(parent: Control) -> Control:
 	sub_panel.add_child(sub_stack)
 
 	_net_sub_pages.append(_build_smb_panel(sub_stack))
+	_net_sub_pages.append(_build_dlna_panel(sub_stack))
 	_net_sub_pages.append(_build_jellyfin_page(sub_stack))
 	_select_network_subtab(0)
 
@@ -1679,8 +1715,363 @@ func _select_network_subtab(sub_idx: int) -> void:
 		if i < _net_sub_btns.size():
 			_net_sub_btns[i].button_pressed = is_active
 			_net_sub_btns[i].z_index = 2 if is_active else 0
-	if _net_active_sub == 0 and _pages.size() > 1 and _pages[1].visible:
-		_restore_smb_on_enter()
+	if _pages.size() > 1 and _pages[1].visible:
+		if _net_active_sub == 0:
+			_restore_smb_on_enter()
+		elif _net_active_sub == 1:
+			_enter_dlna_panel()
+
+func _enter_dlna_panel() -> void:
+	if not _dlna_scanned_once and controller:
+		_dlna_scanned_once = true
+		_start_dlna_scan()
+
+func _make_show_image_toggle() -> Button:
+	var btn := Button.new()
+	_bind_tr(btn, "show_image")
+	btn.toggle_mode = true
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.button_pressed = _show_images
+	btn.custom_minimum_size = Vector2(138, 38)
+	btn.add_theme_font_size_override("font_size", 16)
+	btn.toggled.connect(_on_show_image_toggled)
+	_show_image_btns.append(btn)
+	return btn
+
+func _on_show_image_toggled(enabled: bool) -> void:
+	_show_images = enabled
+	for sib in _show_image_btns:
+		if is_instance_valid(sib):
+			sib.set_pressed_no_signal(enabled)
+	if controller:
+		controller.set_show_images(enabled)
+	if _smb_has_items:
+		var smb_scroll := _smb_file_scroll.scroll_vertical if _smb_file_scroll else 0
+		_render_smb_file_list(_smb_last_items, smb_scroll)
+	if _dlna_has_items:
+		var dlna_scroll := _dlna_file_scroll.scroll_vertical if _dlna_file_scroll else 0
+		_render_dlna_file_list(_dlna_last_items, dlna_scroll)
+	if _win_local_has_items:
+		var loc_scroll := _lib_scroll.scroll_vertical if _lib_scroll else 0
+		_render_win_local_file_list(_win_local_last_items, loc_scroll)
+
+func _build_dlna_panel(parent: Control) -> Control:
+	var cols := HBoxContainer.new()
+	cols.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cols.add_theme_constant_override("separation", 18)
+	parent.add_child(cols)
+
+	var box_style := StyleBoxFlat.new()
+	box_style.bg_color = Color(0.08, 0.11, 0.16, 0.95)
+	box_style.corner_radius_top_left = 10
+	box_style.corner_radius_top_right = 10
+	box_style.corner_radius_bottom_left = 10
+	box_style.corner_radius_bottom_right = 10
+	box_style.border_width_top = 2
+	box_style.border_width_bottom = 2
+	box_style.border_width_left = 2
+	box_style.border_width_right = 2
+	box_style.border_color = Color(0.32, 0.45, 0.62, 0.85)
+	box_style.content_margin_left = 10
+	box_style.content_margin_right = 10
+	box_style.content_margin_top = 10
+	box_style.content_margin_bottom = 10
+
+	# --- Left Column: Discovered DLNA Servers + Scan button ---
+	var left_col := VBoxContainer.new()
+	left_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left_col.size_flags_stretch_ratio = 0.32
+	left_col.add_theme_constant_override("separation", 8)
+	cols.add_child(left_col)
+
+	var srv_hdr := HBoxContainer.new()
+	srv_hdr.add_theme_constant_override("separation", 10)
+	left_col.add_child(srv_hdr)
+
+	var srv_lbl := Label.new()
+	_bind_tr(srv_lbl, "dlna_servers_title")
+	srv_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	srv_lbl.add_theme_font_size_override("font_size", 18)
+	srv_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
+	srv_lbl.custom_minimum_size = Vector2(0, 38)
+	srv_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	srv_hdr.add_child(srv_lbl)
+
+	_dlna_scan_btn = Button.new()
+	_dlna_scan_btn.text = _tr("dlna_scan")
+	_dlna_scan_btn.custom_minimum_size = Vector2(104, 38)
+	_dlna_scan_btn.pressed.connect(_start_dlna_scan)
+	srv_hdr.add_child(_dlna_scan_btn)
+
+	var srv_panel := PanelContainer.new()
+	srv_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	srv_panel.add_theme_stylebox_override("panel", box_style)
+	left_col.add_child(srv_panel)
+
+	_dlna_server_scroll = ScrollContainer.new()
+	_dlna_server_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_dlna_server_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	srv_panel.add_child(_dlna_server_scroll)
+
+	_dlna_server_list = VBoxContainer.new()
+	_dlna_server_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dlna_server_list.add_theme_constant_override("separation", 6)
+	_dlna_server_scroll.add_child(_dlna_server_list)
+
+	# --- Right Column: Folder / Media List + UP ---
+	var right_col := VBoxContainer.new()
+	right_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_col.size_flags_stretch_ratio = 0.68
+	right_col.add_theme_constant_override("separation", 8)
+	cols.add_child(right_col)
+
+	var list_hdr := HBoxContainer.new()
+	list_hdr.add_theme_constant_override("separation", 14)
+	right_col.add_child(list_hdr)
+
+	var fl_lbl := Label.new()
+	_bind_tr(fl_lbl, "smb_file_list")
+	fl_lbl.add_theme_font_size_override("font_size", 18)
+	fl_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
+	list_hdr.add_child(fl_lbl)
+
+	_dlna_up_btn = Button.new()
+	_bind_tr(_dlna_up_btn, "smb_up")
+	_dlna_up_btn.custom_minimum_size = Vector2(96, 38)
+	_dlna_up_btn.disabled = true
+	_dlna_up_btn.pressed.connect(_dlna_go_up)
+	list_hdr.add_child(_dlna_up_btn)
+
+	list_hdr.add_child(_make_show_image_toggle())
+
+	_dlna_path_label = Label.new()
+	_dlna_path_label.text = ""
+	_dlna_path_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dlna_path_label.clip_text = true
+	_dlna_path_label.add_theme_font_size_override("font_size", 16)
+	_dlna_path_label.add_theme_color_override("font_color", Color(0.55, 0.78, 0.98))
+	list_hdr.add_child(_dlna_path_label)
+
+	var file_panel := PanelContainer.new()
+	file_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	file_panel.add_theme_stylebox_override("panel", box_style)
+	right_col.add_child(file_panel)
+
+	_dlna_file_scroll = ScrollContainer.new()
+	_dlna_file_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dlna_file_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_dlna_file_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_dlna_file_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	file_panel.add_child(_dlna_file_scroll)
+
+	_dlna_file_list = VBoxContainer.new()
+	_dlna_file_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dlna_file_list.add_theme_constant_override("separation", 6)
+	_dlna_file_scroll.add_child(_dlna_file_list)
+
+	_refresh_dlna_server_list()
+	_show_dlna_file_hint(_tr("dlna_init_hint"))
+	return cols
+
+func _start_dlna_scan() -> void:
+	_dlna_scanned_once = true
+	_dlna_scanning = true
+	if _dlna_scan_btn:
+		_dlna_scan_btn.disabled = true
+		_dlna_scan_btn.text = _tr("dlna_scanning")
+	_refresh_dlna_server_list()
+	if controller:
+		controller.dlna_discover()
+
+func _show_dlna_file_hint(msg: String, is_error: bool = false) -> void:
+	if _dlna_file_list == null:
+		return
+	for child in _dlna_file_list.get_children():
+		_dlna_file_list.remove_child(child)
+		child.queue_free()
+	var lbl := Label.new()
+	lbl.text = msg
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.add_theme_color_override("font_color", Color(1.0, 0.55, 0.52) if is_error else Color(0.65, 0.72, 0.82))
+	_dlna_file_list.add_child(lbl)
+
+func _refresh_dlna_server_list() -> void:
+	if _dlna_server_list == null:
+		return
+	for child in _dlna_server_list.get_children():
+		_dlna_server_list.remove_child(child)
+		child.queue_free()
+	if _dlna_servers.is_empty():
+		var empty := Label.new()
+		empty.text = _tr("dlna_scanning") if _dlna_scanning else _tr("dlna_no_servers")
+		empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		empty.add_theme_color_override("font_color", Color(0.65, 0.75, 0.88))
+		_dlna_server_list.add_child(empty)
+		return
+
+	var cur_ctrl := str(_dlna_cur_server.get("control_url", ""))
+	for entry in _dlna_servers:
+		if not (entry is Dictionary):
+			continue
+		var srv: Dictionary = entry
+		var sname: String = str(srv.get("name", "DLNA Server"))
+		var shost: String = str(srv.get("host", ""))
+		var is_sel := (not cur_ctrl.is_empty() and str(srv.get("control_url", "")) == cur_ctrl)
+		var b := Button.new()
+		b.toggle_mode = true
+		b.button_pressed = is_sel
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.clip_text = true
+		b.custom_minimum_size = Vector2(0, 52)
+		b.text = ("📡  %s\n%s" % [sname, shost]) if not shost.is_empty() else ("📡  %s" % sname)
+		b.pressed.connect(func():
+			_dlna_select_server(srv)
+		)
+		_dlna_server_list.add_child(b)
+
+func _on_dlna_servers_updated(servers: Array, scanning: bool) -> void:
+	_dlna_servers = servers.duplicate()
+	_dlna_scanning = scanning
+	if _dlna_scan_btn:
+		_dlna_scan_btn.disabled = scanning
+		_dlna_scan_btn.text = _tr("dlna_scanning") if scanning else _tr("dlna_scan")
+	_refresh_dlna_server_list()
+
+func _dlna_select_server(server: Dictionary) -> void:
+	_dlna_cur_server = server.duplicate()
+	var sname := str(server.get("name", "DLNA Server"))
+	_dlna_nav_stack = [{ "object_id": "0", "name": sname, "scroll": 0 }]
+	_dlna_restore_scroll_on_load = false
+	_refresh_dlna_server_list()
+	_dlna_update_breadcrumb()
+	_show_dlna_file_hint(_tr("dlna_loading_folder"))
+	if controller:
+		controller.dlna_browse(_dlna_cur_server, "0")
+
+func _dlna_update_breadcrumb() -> void:
+	if _dlna_path_label:
+		var parts: Array[String] = []
+		for frame in _dlna_nav_stack:
+			parts.append(str(frame.get("name", "")))
+		_dlna_path_label.text = " / ".join(parts)
+	if _dlna_up_btn:
+		_dlna_up_btn.disabled = (_dlna_nav_stack.size() <= 1)
+
+func _dlna_open_folder(object_id: String, folder_name: String) -> void:
+	if _dlna_cur_server.is_empty():
+		return
+	if not _dlna_nav_stack.is_empty() and _dlna_file_scroll:
+		_dlna_nav_stack[_dlna_nav_stack.size() - 1]["scroll"] = maxi(0, _dlna_file_scroll.scroll_vertical)
+	_dlna_nav_stack.append({ "object_id": object_id, "name": folder_name, "scroll": 0 })
+	_dlna_restore_scroll_on_load = false
+	_dlna_update_breadcrumb()
+	_show_dlna_file_hint(_tr("dlna_loading_folder"))
+	if controller:
+		controller.dlna_browse(_dlna_cur_server, object_id)
+
+func _dlna_go_up() -> void:
+	if _dlna_cur_server.is_empty() or _dlna_nav_stack.size() <= 1:
+		return
+	_dlna_nav_stack.pop_back()
+	var top: Dictionary = _dlna_nav_stack[_dlna_nav_stack.size() - 1]
+	_dlna_restore_scroll_on_load = true
+	_dlna_update_breadcrumb()
+	_show_dlna_file_hint(_tr("dlna_loading_folder"))
+	if controller:
+		controller.dlna_browse(_dlna_cur_server, str(top.get("object_id", "0")))
+
+func _on_dlna_browse_received(result: Dictionary) -> void:
+	if _dlna_file_list == null:
+		return
+	if not bool(result.get("ok", false)):
+		_dlna_has_items = false
+		_dlna_last_items = []
+		_dlna_restore_scroll_on_load = false
+		_show_dlna_file_hint("Error: " + str(result.get("error", "Browse failed")), true)
+		return
+
+	var items: Array = result.get("items", [])
+	_dlna_last_items = items.duplicate()
+	_dlna_has_items = true
+	var restore_target := 0
+	if _dlna_restore_scroll_on_load and not _dlna_nav_stack.is_empty():
+		restore_target = maxi(0, int(_dlna_nav_stack[_dlna_nav_stack.size() - 1].get("scroll", 0)))
+	_dlna_restore_scroll_on_load = false
+	_render_dlna_file_list(_dlna_last_items, restore_target)
+
+func _render_dlna_file_list(items: Array, target_scroll: int) -> void:
+	if _dlna_file_list == null:
+		return
+	for child in _dlna_file_list.get_children():
+		_dlna_file_list.remove_child(child)
+		child.queue_free()
+	if _dlna_file_scroll:
+		_dlna_file_scroll.scroll_vertical = 0
+
+	var dlna_playlist: Array[Dictionary] = []
+	var added_count := 0
+	for item in items:
+		if not (item is Dictionary):
+			continue
+		var d: Dictionary = item
+		var item_name: String = str(d.get("name", ""))
+		var is_dir: bool = bool(d.get("is_dir", false))
+		var is_img: bool = (not is_dir) and (bool(d.get("is_image", false)) or PlayerController.is_image_path(item_name))
+		if is_img and not _show_images:
+			continue
+
+		var row_btn := Button.new()
+		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		row_btn.clip_text = true
+		row_btn.custom_minimum_size = Vector2(0, 50)
+		if is_dir:
+			var obj_id: String = str(d.get("object_id", ""))
+			var cc: int = int(d.get("child_count", -1))
+			row_btn.text = ("📁  %s  (%d)" % [item_name, cc]) if cc >= 0 else ("📁  %s" % item_name)
+			row_btn.pressed.connect(func():
+				_dlna_open_folder(obj_id, item_name)
+			)
+		else:
+			var media_url: String = str(d.get("url", ""))
+			var media_ext: String = str(d.get("ext", ""))
+			var sub_url: String = str(d.get("subtitle_url", ""))
+			var sub_name: String = str(d.get("subtitle_name", ""))
+			var size_bytes: int = int(d.get("size", 0))
+			var dur_str: String = str(d.get("duration", "")).split(".")[0]
+			var play_idx := dlna_playlist.size()
+			dlna_playlist.append({
+				"source": "dlna",
+				"url": media_url,
+				"name": item_name,
+				"is_image": is_img,
+				"ext": media_ext,
+				"subtitle_url": sub_url,
+				"subtitle_name": sub_name,
+			})
+			var meta_parts: Array[String] = []
+			if size_bytes > 0:
+				meta_parts.append(("%.0f KB" % (float(size_bytes) / 1024.0)) if size_bytes < 1048576 else ("%.1f MB" % (float(size_bytes) / 1048576.0)))
+			if not is_img and not dur_str.is_empty():
+				meta_parts.append(dur_str)
+			var meta_suffix := ("  (%s)" % " • ".join(meta_parts)) if not meta_parts.is_empty() else ""
+			row_btn.text = "%s  %s%s" % ["🖼️" if is_img else "🎬", item_name, meta_suffix]
+			row_btn.pressed.connect(func():
+				if controller:
+					controller.set_folder_playlist(dlna_playlist, play_idx)
+					controller.dlna_play(media_url, item_name, is_img, media_ext, sub_url, sub_name)
+					_select_tab(0)
+			)
+		_dlna_file_list.add_child(row_btn)
+		added_count += 1
+
+	if added_count == 0:
+		_show_dlna_file_hint(_tr("dlna_empty_folder"))
+		return
+
+	_dlna_target_scroll = maxi(0, target_scroll)
+	_dlna_scroll_restore_frames = 3
+	if _dlna_file_scroll:
+		_dlna_file_scroll.scroll_vertical = _dlna_target_scroll
 
 func _restore_smb_on_enter() -> void:
 	if not _smb_loaded_this_session and not _smb_last_server.is_empty() and controller:
@@ -1835,6 +2226,8 @@ func _build_smb_panel(parent: Control) -> Control:
 	_smb_up_btn.disabled = true
 	_smb_up_btn.pressed.connect(_smb_go_up)
 	list_hdr.add_child(_smb_up_btn)
+
+	list_hdr.add_child(_make_show_image_toggle())
 
 	_smb_path_label = Label.new()
 	_smb_path_label.text = ""
@@ -2146,10 +2539,13 @@ func _smb_go_up() -> void:
 func _on_smb_list_received(result: Dictionary) -> void:
 	_smb_restoring_scroll = true
 	for child in _smb_file_list.get_children():
+		_smb_file_list.remove_child(child)
 		child.queue_free()
 	_smb_file_scroll.scroll_vertical = 0
 
 	if not bool(result.get("ok", false)):
+		_smb_has_items = false
+		_smb_last_items = []
 		_smb_restoring_scroll = false
 		_smb_restore_scroll_on_load = false
 		var err_lbl := Label.new()
@@ -2179,19 +2575,28 @@ func _on_smb_list_received(result: Dictionary) -> void:
 	_smb_up_btn.disabled = _smb_cur_share.is_empty()
 
 	var items: Array = result.get("items", [])
-	if items.is_empty():
-		_smb_restoring_scroll = false
-		_smb_restore_scroll_on_load = false
-		var empty := Label.new()
-		empty.text = _tr("smb_empty_folder")
-		empty.add_theme_color_override("font_color", Color(0.65, 0.72, 0.82))
-		_smb_file_list.add_child(empty)
+	_smb_last_items = items.duplicate()
+	_smb_has_items = true
+	var restore_target := 0
+	if _smb_restore_scroll_on_load:
+		restore_target = int(_smb_scroll_positions.get(_current_smb_folder_key(), 0))
+	_smb_restore_scroll_on_load = false
+	_render_smb_file_list(_smb_last_items, restore_target)
+
+func _render_smb_file_list(items: Array, restore_target: int) -> void:
+	if _smb_file_list == null or _smb_file_scroll == null:
 		return
+	_smb_restoring_scroll = true
+	for child in _smb_file_list.get_children():
+		_smb_file_list.remove_child(child)
+		child.queue_free()
+	_smb_file_scroll.scroll_vertical = 0
 
 	var smb_video_entries: Array[Dictionary] = []
 	var smb_srv_for_list := _smb_cur_host if not _smb_cur_host.is_empty() else _smb_cur_server
 	var smb_usr_for_list := _smb_user_input.text
 	var smb_pwd_for_list := _smb_pass_input.text
+	var added_count := 0
 	for item in items:
 		if not (item is Dictionary):
 			continue
@@ -2201,6 +2606,9 @@ func _on_smb_list_received(result: Dictionary) -> void:
 		var item_path: String = str(d.get("path", ""))
 		var is_dir: bool = bool(d.get("is_dir", false))
 		var size_bytes: int = int(d.get("size", 0))
+		var is_img := (not is_dir) and (bool(d.get("is_image", false)) or PlayerController.is_image_path(item_name))
+		if is_img and not _show_images:
+			continue
 
 		var row_btn := Button.new()
 		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -2224,7 +2632,6 @@ func _on_smb_list_received(result: Dictionary) -> void:
 				"path": item_path,
 				"name": item_name,
 			})
-			var is_img := bool(d.get("is_image", false)) or PlayerController.is_image_path(item_name)
 			var size_str := ("%.0f KB" % (float(size_bytes) / 1024.0)) if size_bytes < 1048576 else ("%.1f MB" % (float(size_bytes) / 1048576.0))
 			row_btn.text = "%s  %s  (%s)" % ["🖼️" if is_img else "🎬", item_name, size_str]
 			row_btn.pressed.connect(func():
@@ -2235,11 +2642,16 @@ func _on_smb_list_received(result: Dictionary) -> void:
 					_select_tab(0)
 			)
 		_smb_file_list.add_child(row_btn)
+		added_count += 1
 
-	var restore_target := 0
-	if _smb_restore_scroll_on_load:
-		restore_target = int(_smb_scroll_positions.get(_current_smb_folder_key(), 0))
-	_smb_restore_scroll_on_load = false
+	if added_count == 0:
+		_smb_restoring_scroll = false
+		var empty := Label.new()
+		empty.text = _tr("smb_empty_folder")
+		empty.add_theme_color_override("font_color", Color(0.65, 0.72, 0.82))
+		_smb_file_list.add_child(empty)
+		return
+
 	_schedule_smb_scroll_restore(restore_target)
 
 func _build_library_page(parent: Control) -> Control:
@@ -2282,6 +2694,8 @@ func _build_library_page(parent: Control) -> Control:
 	_win_local_up_btn.disabled = true
 	_win_local_up_btn.pressed.connect(_win_local_go_up)
 	list_hdr.add_child(_win_local_up_btn)
+
+	list_hdr.add_child(_make_show_image_toggle())
 
 	_win_local_path_label = Label.new()
 	_win_local_path_label.text = "/sdcard"
@@ -2386,6 +2800,8 @@ func _build_win_local_browser_page(parent: Control) -> Control:
 	_win_local_up_btn.disabled = true
 	_win_local_up_btn.pressed.connect(_win_local_go_up)
 	list_hdr.add_child(_win_local_up_btn)
+
+	list_hdr.add_child(_make_show_image_toggle())
 
 	_win_local_path_label = Label.new()
 	_win_local_path_label.text = ""
@@ -2528,10 +2944,13 @@ func _on_win_local_dir_received(result: Dictionary) -> void:
 		return
 	_win_local_restoring_scroll = true
 	for child in _file_list.get_children():
+		_file_list.remove_child(child)
 		child.queue_free()
 	_lib_scroll.scroll_vertical = 0
 
 	if not bool(result.get("ok", false)):
+		_win_local_has_items = false
+		_win_local_last_items = []
 		_win_local_restoring_scroll = false
 		_win_local_restore_scroll_on_load = false
 		var err_lbl := Label.new()
@@ -2555,17 +2974,26 @@ func _on_win_local_dir_received(result: Dictionary) -> void:
 		_refresh_win_drive_list()
 
 	var items: Array = result.get("items", [])
-	if items.is_empty():
-		_win_local_restoring_scroll = false
-		_win_local_restore_scroll_on_load = false
-		var empty := Label.new()
-		empty.text = _tr("local_empty_folder")
-		empty.add_theme_color_override("font_color", Color(0.65, 0.72, 0.82))
-		_file_list.add_child(empty)
+	_win_local_last_items = items.duplicate()
+	_win_local_has_items = true
+	var restore_target := 0
+	if _win_local_restore_scroll_on_load:
+		restore_target = int(_win_local_scroll_positions.get(_current_win_local_key(), 0))
+	_win_local_restore_scroll_on_load = false
+	_render_win_local_file_list(_win_local_last_items, restore_target)
+
+func _render_win_local_file_list(items: Array, restore_target: int) -> void:
+	if _file_list == null or _lib_scroll == null:
 		return
+	_win_local_restoring_scroll = true
+	for child in _file_list.get_children():
+		_file_list.remove_child(child)
+		child.queue_free()
+	_lib_scroll.scroll_vertical = 0
 
 	var win_video_entries: Array[Dictionary] = []
 	var cur_dir_snap := _win_local_cur_dir
+	var added_count := 0
 	for item in items:
 		if not (item is Dictionary):
 			continue
@@ -2577,6 +3005,9 @@ func _on_win_local_dir_received(result: Dictionary) -> void:
 		var item_folder: String = str(d.get("folder", cur_dir_snap))
 		var is_dir: bool = bool(d.get("is_dir", false))
 		var size_bytes: int = int(d.get("size", 0))
+		var is_img := (not is_dir) and (bool(d.get("is_image", false)) or PlayerController.is_image_path(item_name))
+		if is_img and not _show_images:
+			continue
 
 		var row_btn := Button.new()
 		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -2597,7 +3028,6 @@ func _on_win_local_dir_received(result: Dictionary) -> void:
 				"file_path": item_file_path,
 				"folder": item_folder,
 			})
-			var is_img := bool(d.get("is_image", false)) or PlayerController.is_image_path(item_name)
 			var size_str := ("%.0f KB" % (float(size_bytes) / 1024.0)) if size_bytes < 1048576 else ("%.1f MB" % (float(size_bytes) / 1048576.0))
 			row_btn.text = "%s  %s  (%s)" % ["🖼️" if is_img else "🎬", item_name, size_str]
 			row_btn.pressed.connect(func():
@@ -2608,11 +3038,16 @@ func _on_win_local_dir_received(result: Dictionary) -> void:
 					_select_tab(0)
 			)
 		_file_list.add_child(row_btn)
+		added_count += 1
 
-	var restore_target := 0
-	if _win_local_restore_scroll_on_load:
-		restore_target = int(_win_local_scroll_positions.get(_current_win_local_key(), 0))
-	_win_local_restore_scroll_on_load = false
+	if added_count == 0:
+		_win_local_restoring_scroll = false
+		var empty := Label.new()
+		empty.text = _tr("local_empty_folder")
+		empty.add_theme_color_override("font_color", Color(0.65, 0.72, 0.82))
+		_file_list.add_child(empty)
+		return
+
 	_schedule_win_local_scroll_restore(restore_target)
 
 func _build_stream_page(parent: Control) -> Control:
@@ -3296,6 +3731,8 @@ func _select_tab(index: int) -> void:
 		_tab_bar_btns[i].z_index = 2 if is_active else 0
 	if index == 1 and _net_active_sub == 0:
 		_restore_smb_on_enter()
+	elif index == 1 and _net_active_sub == 1:
+		_enter_dlna_panel()
 	elif index == 2:
 		_restore_win_local_on_enter()
 
@@ -3314,13 +3751,17 @@ func handle_stick_scroll(hover_pos: Vector2, hovering_ui: bool, scroll_delta_px:
 	if _sub_picker_panel and _sub_picker_panel.visible and _sub_picker_scroll:
 		target = _sub_picker_scroll
 	elif hovering_ui:
-		for sc in [_smb_file_scroll, _smb_prev_scroll, _jf_activity_scroll, _lib_scroll, _win_drive_scroll]:
+		for sc in [_smb_file_scroll, _smb_prev_scroll, _dlna_file_scroll, _dlna_server_scroll, _jf_activity_scroll, _lib_scroll, _win_drive_scroll]:
 			if sc and sc.is_visible_in_tree() and sc.get_global_rect().has_point(hover_pos):
 				target = sc
 				break
 	if target == null:
 		if _smb_file_scroll and _smb_file_scroll.is_visible_in_tree():
 			target = _smb_file_scroll
+		elif _dlna_file_scroll and _dlna_file_scroll.is_visible_in_tree():
+			target = _dlna_file_scroll
+		elif _dlna_server_scroll and _dlna_server_scroll.is_visible_in_tree():
+			target = _dlna_server_scroll
 		elif _jf_activity_scroll and _jf_activity_scroll.is_visible_in_tree():
 			target = _jf_activity_scroll
 		elif _lib_scroll and _lib_scroll.is_visible_in_tree():
@@ -4326,6 +4767,10 @@ func _apply_language() -> void:
 		_jf_connect_btn.text = _tr("jf_disconnect") if _jf_connected else _tr("jf_connect")
 	if not _jf_has_custom_status and _jf_status_label:
 		_jf_status_label.text = _tr("jf_status_disconnected")
+	if _dlna_scan_btn:
+		_dlna_scan_btn.text = _tr("dlna_scanning") if _dlna_scanning else _tr("dlna_scan")
+	if _dlna_servers.is_empty():
+		_refresh_dlna_server_list()
 	if _web_kb_action_btn:
 		_web_kb_action_btn.text = _tr("web_go") if _web_kb_target == WebKbTarget.ADDRESS_BAR else _tr("web_enter")
 	if _web_curve_btn:

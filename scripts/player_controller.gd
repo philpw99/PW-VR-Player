@@ -8,7 +8,7 @@ enum ProjectionMode { FLAT = 0, VR180 = 1, VR360 = 2 }
 enum FlatSubMode { FLAT = 0, CURVE = 1 }
 enum VR180SubMode { EQUIRECT = 0, FISHEYE = 1 }
 enum StereoMode { MONO = 0, SBS = 1, TB = 2 }
-enum MediaSource { NONE = 0, LOCAL = 1, SMB = 2, STREAM = 3 }
+enum MediaSource { NONE = 0, LOCAL = 1, SMB = 2, STREAM = 3, DLNA = 4 }
 
 signal video_info_updated(title: String, width: int, height: int)
 signal codec_info_updated(video_codec: String, audio_codec: String)
@@ -37,6 +37,8 @@ signal language_changed(lang: String)
 signal jellyfin_state_changed(connected: bool, status_text: String)
 signal jellyfin_activity(msg: String)
 signal jellyfin_cast_started
+signal dlna_servers_updated(servers: Array, scanning: bool)
+signal dlna_browse_received(result: Dictionary)
 
 @export var xr_origin: XROrigin3D
 @export var xr_camera: XRCamera3D
@@ -126,10 +128,12 @@ const SUBTITLE_COLOR_ORDER := ["white", "yellow", "green", "orange", "cyan", "ma
 const SubtitleParserScript := preload("res://scripts/subtitle_parser.gd")
 const I18nScript := preload("res://scripts/i18n.gd")
 const JellyfinClientScript := preload("res://scripts/jellyfin_client.gd")
+const DlnaClientScript := preload("res://scripts/dlna_client.gd")
 const WinVideoStageScript := preload("res://scripts/win_video_stage.gd")
 const WinMediaBridgeScript := preload("res://scripts/win_media_bridge.gd")
 
 var language: String = "en"
+var show_images: bool = true
 
 var _drag_owner: Node = null
 var _drag_is_webview: bool = false
@@ -184,6 +188,11 @@ var _jf_progress_timer: float = 0.0
 var _jf_last_pos_ms: int = 0
 var _loading_jellyfin_item: bool = false
 
+# DLNA discovery & ContentDirectory browsing state
+var _dlna: DlnaClientScript = null
+var _dlna_sub_http: HTTPRequest = null
+var _dlna_play_seq: int = 0
+
 # Windows OpenXR native libmpv backend (used when running on Windows instead of Android ExoPlayer)
 var _win_player: Object = null
 var _win_stage: WinVideoStageScript = null
@@ -232,6 +241,7 @@ func _ready() -> void:
 	_apply_overall_aa()
 	_init_subtitle_label()
 	_init_jellyfin()
+	_init_dlna()
 	_init_exo_plugin()
 	_init_win_player()
 	_apply_projection_visibility()
@@ -325,6 +335,7 @@ func _load_view_settings() -> void:
 	_webview_last_url = str(cfg.get_value("webview", "last_url", "")).strip_edges()
 	_webview_curved = bool(cfg.get_value("webview", "curved", false))
 	language = I18nScript.normalize_lang(str(cfg.get_value("ui", "language", "en")))
+	show_images = bool(cfg.get_value("ui", "show_images", true))
 	ui_vertical_pitch = clampf(float(cfg.get_value("ui", "vertical_pitch", ui_vertical_pitch)), deg_to_rad(-75.0), deg_to_rad(75.0))
 
 func _save_view_settings() -> void:
@@ -342,8 +353,15 @@ func _save_view_settings() -> void:
 	cfg.set_value("webview", "last_url", _webview_last_url)
 	cfg.set_value("webview", "curved", _webview_curved)
 	cfg.set_value("ui", "language", language)
+	cfg.set_value("ui", "show_images", show_images)
 	cfg.set_value("ui", "vertical_pitch", ui_vertical_pitch)
 	cfg.save(PLAYER_SETTINGS_PATH)
+
+func set_show_images(enabled: bool) -> void:
+	if show_images == enabled:
+		return
+	show_images = enabled
+	_save_view_settings()
 
 func set_language(lang: String) -> void:
 	var norm := I18nScript.normalize_lang(lang)
@@ -453,6 +471,7 @@ func _init_exo_plugin() -> void:
 		_exo_plugin.connect("webview_url_changed", _on_webview_url_changed)
 		_exo_plugin.connect("webview_video_link_clicked", _on_webview_video_link_clicked)
 		_exo_plugin.connect("image_ready", _on_android_image_ready)
+		_exo_plugin.connect("dlna_locations_ready", _on_android_dlna_locations_ready)
 		_exo_plugin.connect("permission_result", _on_permission_result)
 		print("PWExoPlayer native Android plugin ready")
 		status_message.emit("Hardware ExoPlayer ready — pick a local video or enter a stream URL")
@@ -885,7 +904,7 @@ func _load_image_from_path_async(req_id: int, path: String) -> void:
 			call_deferred("_on_static_image_loaded", req_id, res)
 	)
 
-func _fetch_remote_image_async(req_id: int, url: String) -> void:
+func _fetch_remote_image_async(req_id: int, url: String, ext_hint: String = "") -> void:
 	if _image_http == null:
 		_image_http = HTTPRequest.new()
 		_image_http.name = "ImageHTTPRequest"
@@ -893,7 +912,8 @@ func _fetch_remote_image_async(req_id: int, url: String) -> void:
 		add_child(_image_http)
 		_image_http.request_completed.connect(_on_remote_image_http_completed)
 	_image_http.set_meta("req_id", req_id)
-	_image_http.set_meta("ext", url.split("?")[0].get_extension())
+	var url_ext := url.split("?")[0].get_extension()
+	_image_http.set_meta("ext", ext_hint if not ext_hint.is_empty() else url_ext)
 	_image_http.cancel_request()
 	var err := _image_http.request(url)
 	if err != OK:
@@ -1358,6 +1378,16 @@ func _play_folder_offset(delta: int) -> bool:
 			str(entry.get("folder", ""))
 		)
 		return true
+	elif src == "dlna":
+		dlna_play(
+			str(entry.get("url", "")),
+			str(entry.get("name", "")),
+			bool(entry.get("is_image", false)),
+			str(entry.get("ext", "")),
+			str(entry.get("subtitle_url", "")),
+			str(entry.get("subtitle_name", ""))
+		)
+		return true
 	return false
 
 func center_ui() -> void:
@@ -1522,6 +1552,134 @@ func quit_app() -> void:
 	if _win_player:
 		_win_player.call("shutdown")
 	get_tree().quit()
+
+# --- DLNA DISCOVERY, BROWSING & PLAYBACK ---
+
+func _init_dlna() -> void:
+	_dlna = DlnaClientScript.new()
+	_dlna.name = "DlnaClient"
+	add_child(_dlna)
+	_dlna.servers_updated.connect(func(servers: Array):
+		dlna_servers_updated.emit(servers, _dlna.is_discovering())
+	)
+	_dlna.discovery_finished.connect(func(servers: Array):
+		dlna_servers_updated.emit(servers, false)
+		if servers.is_empty():
+			status_message.emit(_tr("status_dlna_none"))
+		else:
+			status_message.emit(_tr("status_dlna_found", [servers.size()]))
+	)
+	_dlna.browse_completed.connect(func(result: Dictionary):
+		dlna_browse_received.emit(result)
+		if bool(result.get("ok", false)):
+			var items: Array = result.get("items", [])
+			status_message.emit("DLNA: %d item(s)" % items.size())
+		else:
+			status_message.emit("DLNA error: " + str(result.get("error", "Browse failed")))
+	)
+
+func dlna_discover() -> void:
+	if _dlna == null:
+		return
+	status_message.emit(_tr("status_dlna_scanning"))
+	if _exo_plugin != null:
+		_dlna.start_discovery(true)
+		_exo_plugin.dlnaDiscover(2600)
+	else:
+		_dlna.start_discovery(false)
+	dlna_servers_updated.emit([], true)
+
+func _on_android_dlna_locations_ready(json_str: String) -> void:
+	if _dlna == null:
+		return
+	var parsed = JSON.parse_string(json_str)
+	if parsed is Array:
+		_dlna.feed_external_locations(parsed, true)
+	else:
+		_dlna.feed_external_locations([], true)
+
+func dlna_browse(server: Dictionary, object_id: String = "0") -> void:
+	if _dlna == null:
+		return
+	_dlna.browse(server, object_id)
+
+func dlna_play(
+	url: String,
+	display_name: String,
+	is_image: bool = false,
+	ext_hint: String = "",
+	subtitle_url: String = "",
+	subtitle_name: String = ""
+) -> void:
+	var trimmed := url.strip_edges()
+	if trimmed.is_empty():
+		return
+	_dlna_play_seq += 1
+	var my_seq := _dlna_play_seq
+	if _dlna_sub_http != null:
+		_dlna_sub_http.cancel_request()
+	_stop_jellyfin_session()
+	_clear_active_smb_info()
+	_clear_active_local_info()
+	_clear_subtitle()
+	_clear_audio_tracks()
+	active_source = MediaSource.DLNA
+	_has_video_loaded = true
+	_arm_ui_auto_hide()
+	current_title = display_name if not display_name.is_empty() else trimmed.split("?")[0].get_file().uri_decode()
+	_auto_detect_format(current_title)
+
+	if is_image or is_image_path(current_title) or is_image_path(trimmed):
+		var req_id := _begin_image_load_common()
+		if _exo_plugin:
+			_exo_plugin.closeVideo()
+		_apply_projection_visibility()
+		video_info_updated.emit(current_title, 0, 0)
+		status_message.emit(_tr("status_loading_dlna", [current_title]))
+		_fetch_remote_image_async(req_id, trimmed, ext_hint)
+		return
+
+	_cancel_active_image_mode()
+	_apply_projection_visibility()
+	video_info_updated.emit(current_title, video_width, video_height)
+	status_message.emit(_tr("status_loading_dlna", [current_title]))
+	if _exo_plugin:
+		_exo_plugin.setStereoMode(stereo_mode)
+		_exo_plugin.setFisheyeMode(is_fisheye_active())
+		_exo_plugin.setSwapEyes(swap_eyes)
+		_bind_active_surfaces(true)
+		_exo_plugin.loadUri(trimmed)
+	elif _win_player:
+		_win_player.call("open_uri", trimmed)
+	else:
+		status_message.emit("Desktop preview cannot stream DLNA media: " + current_title)
+
+	var sub_u := subtitle_url.strip_edges()
+	if not sub_u.is_empty():
+		_fetch_dlna_subtitle(my_seq, sub_u, subtitle_name if not subtitle_name.is_empty() else "DLNA.srt")
+
+func _fetch_dlna_subtitle(play_seq: int, sub_url: String, sub_name: String) -> void:
+	if _dlna_sub_http == null:
+		_dlna_sub_http = HTTPRequest.new()
+		_dlna_sub_http.name = "DlnaSubtitleHTTP"
+		_dlna_sub_http.timeout = 10.0
+		add_child(_dlna_sub_http)
+		_dlna_sub_http.request_completed.connect(_on_dlna_sub_http_completed)
+	_dlna_sub_http.set_meta("play_seq", play_seq)
+	_dlna_sub_http.set_meta("sub_name", sub_name)
+	_dlna_sub_http.cancel_request()
+	_dlna_sub_http.request(sub_url)
+
+func _on_dlna_sub_http_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	var seq := int(_dlna_sub_http.get_meta("play_seq", -1))
+	var sub_name := str(_dlna_sub_http.get_meta("sub_name", "DLNA.srt"))
+	if seq != _dlna_play_seq or not _has_video_loaded or active_source != MediaSource.DLNA:
+		return
+	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300 or body.is_empty():
+		return
+	var content := body.get_string_from_utf8()
+	if not content.is_empty():
+		_on_smb_sub_loaded(sub_name, content, "")
 
 # --- JELLYFIN WEBSOCKET CAST & PLAYBACK SYNC ---
 

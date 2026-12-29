@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
@@ -89,6 +90,8 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
             SignalInfo("image_ready", String::class.java, String::class.java, String::class.java)
         private val SIGNAL_LOCAL_DIR_LIST_READY =
             SignalInfo("local_dir_list_ready", String::class.java)
+        private val SIGNAL_DLNA_LOCATIONS_READY =
+            SignalInfo("dlna_locations_ready", String::class.java)
 
         private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "m4v", "avi", "ts")
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png")
@@ -179,7 +182,8 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
         SIGNAL_WEBVIEW_URL_CHANGED,
         SIGNAL_WEBVIEW_VIDEO_LINK_CLICKED,
         SIGNAL_IMAGE_READY,
-        SIGNAL_LOCAL_DIR_LIST_READY
+        SIGNAL_LOCAL_DIR_LIST_READY,
+        SIGNAL_DLNA_LOCATIONS_READY
     )
 
     private fun ensurePlayer(): ExoPlayer? {
@@ -1899,6 +1903,134 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
                 emitSignal(SIGNAL_LOCAL_SUB_LOADED, displayName, "", e.message ?: "Failed to load local subtitle")
             }
         }, "LocalSubLoadWorker").start()
+    }
+
+    @UsedByGodot
+    fun dlnaDiscover(timeoutMs: Int) {
+        val durMs = timeoutMs.coerceIn(1000, 6000)
+        Thread({
+            val foundLocations = LinkedHashSet<String>()
+            var multicastLock: WifiManager.MulticastLock? = null
+            try {
+                val appCtx = activity?.applicationContext
+                if (appCtx != null) {
+                    val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    if (wm != null) {
+                        multicastLock = wm.createMulticastLock("PWPlayerDLNA").apply {
+                            setReferenceCounted(false)
+                            acquire()
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "MulticastLock unavailable (continuing SSDP): ${e.message}")
+            }
+
+            val sockets = mutableListOf<java.net.DatagramSocket>()
+            try {
+                val ssdpGroup = java.net.InetAddress.getByName("239.255.255.250")
+                val targets = listOf(
+                    "urn:schemas-upnp-org:device:MediaServer:1",
+                    "urn:schemas-upnp-org:service:ContentDirectory:1"
+                )
+
+                // Bind per non-loopback IPv4 interface so Wi-Fi always sends SSDP reliably on Quest 3.
+                try {
+                    val ifaces = java.net.NetworkInterface.getNetworkInterfaces()
+                    while (ifaces != null && ifaces.hasMoreElements()) {
+                        val ni = ifaces.nextElement()
+                        if (!ni.isUp || ni.isLoopback || ni.isVirtual) continue
+                        val addrs = ni.inetAddresses
+                        while (addrs.hasMoreElements()) {
+                            val addr = addrs.nextElement()
+                            if (addr is java.net.Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                                try {
+                                    val s = java.net.DatagramSocket(0, addr)
+                                    s.reuseAddress = true
+                                    s.soTimeout = 250
+                                    sockets.add(s)
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+
+                if (sockets.isEmpty()) {
+                    val fallback = java.net.DatagramSocket(0)
+                    fallback.reuseAddress = true
+                    fallback.soTimeout = 250
+                    sockets.add(fallback)
+                }
+
+                fun sendProbes() {
+                    for (st in targets) {
+                        val payload = (
+                            "M-SEARCH * HTTP/1.1\r\n" +
+                            "HOST: 239.255.255.250:1900\r\n" +
+                            "MAN: \"ssdp:discover\"\r\n" +
+                            "MX: 2\r\n" +
+                            "ST: $st\r\n" +
+                            "USER-AGENT: PWVRPlayer/1.3 UPnP/1.0 DLNADOC/1.50\r\n\r\n"
+                        ).toByteArray(Charsets.UTF_8)
+                        for (sock in sockets) {
+                            try {
+                                sock.send(java.net.DatagramPacket(payload, payload.size, ssdpGroup, 1900))
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+
+                sendProbes()
+                val startTime = System.currentTimeMillis()
+                var resent = false
+                val buf = ByteArray(4096)
+
+                while (System.currentTimeMillis() - startTime < durMs) {
+                    if (!resent && System.currentTimeMillis() - startTime >= 650) {
+                        resent = true
+                        sendProbes()
+                    }
+                    for (sock in sockets) {
+                        try {
+                            val pkt = java.net.DatagramPacket(buf, buf.size)
+                            sock.receive(pkt)
+                            val resp = String(pkt.data, pkt.offset, pkt.length, Charsets.UTF_8)
+                            for (line in resp.replace("\r\n", "\n").split("\n")) {
+                                val colon = line.indexOf(':')
+                                if (colon > 0 && line.substring(0, colon).trim().equals("location", ignoreCase = true)) {
+                                    val loc = line.substring(colon + 1).trim()
+                                    if (loc.startsWith("http://") || loc.startsWith("https://")) {
+                                        foundLocations.add(loc)
+                                    }
+                                }
+                            }
+                        } catch (_: java.net.SocketTimeoutException) {
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "dlnaDiscover error", e)
+            } finally {
+                for (sock in sockets) {
+                    try { sock.close() } catch (_: Exception) {}
+                }
+                try {
+                    if (multicastLock?.isHeld == true) {
+                        multicastLock.release()
+                    }
+                } catch (_: Exception) {}
+            }
+
+            val arr = JSONArray()
+            for (loc in foundLocations) {
+                arr.put(loc)
+            }
+            emitSignal(SIGNAL_DLNA_LOCATIONS_READY, arr.toString())
+        }, "DlnaDiscoverWorker").start()
     }
 
     @UsedByGodot
