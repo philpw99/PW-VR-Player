@@ -2,11 +2,16 @@
 <img width="456" height="456" alt="PW VR Player Logo" src="https://github.com/user-attachments/assets/bcf720f3-3873-4366-99dd-a68a562134d4" />
 </p>
 
-**PW VR Player** is a standalone VR video player built for **Meta Quest 3** using **Godot 4.7**, **OpenXR Composition Layers**, and a custom native Android plugin powered by **Media3 ExoPlayer**, **FFmpeg audio decoding**, **SMBJ (SMB2/SMB3)**, **Jellyfin WebSocket Cast**, and an embedded **Android WebView**.
+**PW VR Player** is a standalone, dual-platform VR video player for **Meta Quest 3 (Android)** and **Windows OpenXR (PCVR)** built with **Godot 4.7**.
 
-Video frames are decoded directly onto OpenXR hardware composition layers (`Quad`, `Cylinder`, and `Equirect`) at up to **8K** resolution for maximum clarity and low latency inside the headset.
+- **Meta Quest 3:** Direct **OpenXR Composition Layers** (`Quad`, `Cylinder`, `Equirect`) at up to **8K** resolution, powered by a custom native Android plugin with **Media3 ExoPlayer**, **FFmpeg audio decoding**, **SMBJ (SMB2/SMB3)**, **Jellyfin WebSocket Cast**, **hand tracking**, and a **Flat/Curved WebView** browser.
+- **Windows OpenXR (PCVR):** Supports **Pimax**, **SteamVR**, **Valve Index**, **HTC Vive**, **WMR**, and **Quest Link / Virtual Desktop**, powered by a native **libmpv GDExtension** (`PWWinPlayer`) with zero-copy **NVDEC / D3D11VA** hardware decoding, async OpenGL PBO readback, and direct Vulkan `Texture2DRD` upload for smooth **8K 60fps** playback.
 
-> **New to PW VR Player?** See the **[Detailed User Guide](docs/USER_GUIDE.md)** for full instructions on controller buttons, hand-tracking gestures (including two-hand pinch to summon the hidden UI), every UI control, SMB/Jellyfin/Local/Stream playback, and WebView tips.
+> ### User Guides
+> - **[Meta Quest 3 User Guide](docs/USER_GUIDE_QUEST3.md)** — Standalone Quest 3 setup, hand tracking & Left-Hand Pinch Quick Playback Menu, Quest Touch controls, SMB/Jellyfin/Local/Stream playback, and curved/flat WebView.
+> - **[Windows OpenXR (PCVR) User Guide](docs/USER_GUIDE_WINDOWS.md)** — Windows PCVR setup, supported controllers, 8K 60fps `libmpv` playback, Drive & Folder browser, SMB/Jellyfin/Stream playback, and troubleshooting.
+>
+> See **[Changelog.txt](Changelog.txt)** for full v1.2.0 release notes and download prebuilt binaries on the **[Releases](https://github.com/philpw99/PW-VR-Player/releases)** page.
 
 ---
 
@@ -28,7 +33,7 @@ Sign in once to connect via the Jellyfin WebSocket API and appear in Jellyfin's 
 ![Network Jellyfin Panel](docs/screenshots/06_jellyfin.png)
 
 ### Local Files
-Scan and play videos stored directly on Meta Quest 3 storage (`/sdcard/Movies`, `Download`, `DCIM`, `Videos`) via Android MediaStore, with automatic matching subtitle loading.
+Browse and play local videos — with Quest Storage scanning on Meta Quest 3 and a native two-column **Drive & Folder Browser** (with **Up** navigation and persistent scroll memory) on Windows, both with automatic matching subtitle loading.
 
 ![Local Files Tab](docs/screenshots/03_local_files.png)
 
@@ -37,7 +42,7 @@ Play HTTP/HTTPS/HLS/DASH streams directly with a 5-entry URL history dropdown an
 
 ![Stream URL Tab](docs/screenshots/04_stream_url.png)
 
-### WebView
+### WebView *(Meta Quest 3)*
 Resizable in-VR browser with **Flat / Curve** surface toggle, address bar history, dual-target soft keyboard (address bar & web page inputs), drag repositioning, and automatic interception of direct video links (`.mp4`, `.mkv`, `.mov`, `.m3u8`, `/stream`, etc.) to launch straight into the VR player.
 
 ![WebView](docs/screenshots/05_webview.png)
@@ -46,29 +51,30 @@ Resizable in-VR browser with **Flat / Curve** surface toggle, address bar histor
 
 ## Main Features
 
-- **High-Clarity Direct OpenXR Video Rendering**
-  - Renders directly onto `OpenXRCompositionLayerQuad`, `OpenXRCompositionLayerCylinder`, and `OpenXRCompositionLayerEquirect` surfaces at native resolution up to **8K** (with 1.5× overall XR supersampling).
+- **High-Clarity 8K OpenXR Video Rendering**
+  - **Meta Quest 3:** Direct `OpenXRCompositionLayerQuad`, `OpenXRCompositionLayerCylinder`, and `OpenXRCompositionLayerEquirect` decoding at up to **8K** with 1.5× overall XR supersampling.
+  - **Windows OpenXR:** Native `libmpv` GDExtension with zero-copy **NVDEC / D3D11VA** hardware decode, double-buffered async `GL_BGRA` PBO readback, and direct Vulkan `Texture2DRD` multiview stereo shader for real-time **8K 60fps** playback.
   - **Projections & Modes:**
     - `Flat` → **Flat** / **Curve** (with `Full` 1:1 and `Half` 2:1 aspect options for Half-SBS/Half-TB 3D movies, plus adjustable `Size` and `Distance`).
     - `VR180` → **EquiRect** / **Fisheye**.
     - `VR360` → **EquiRect**.
-  - **Stereo Modes:** `Mono`, `SBS` (Side-by-Side), `Top-Bottom` (with visual icons), plus `Swap Eyes`, with automatic filename format detection and persistent last-used settings.
+  - **Stereo Modes:** `Mono`, `SBS` (Side-by-Side), `Top-Bottom` (with visual icons), plus `Swap Eyes`, automatic filename format detection, and persistent last-used settings.
 - **Audio & Subtitle Support**
-  - Hardware-accelerated video playback via **Android Media3 ExoPlayer 1.6.1** plus **Jellyfin Media3 FFmpeg Audio Decoder** for **DTS, DTS-HD, TrueHD, AC-3, E-AC-3, ALAC, and WMA**.
+  - Full codec support (**DTS, DTS-HD, TrueHD, AC-3, E-AC-3, AAC, Opus, FLAC, ALAC, WMA**) via Media3 ExoPlayer + FFmpeg Audio Decoder on Quest 3 and `libmpv` on Windows.
   - Always-visible **Sound Track** selector displaying `<Language> • <Codec> • <Channel Layout>`.
-  - Full subtitle support for external `.srt` / `.ass` files (auto-loaded from matching SMB or local folders) and embedded text & **PGS / VobSub bitmap subtitles** — including automatic 3D SBS/TB PGS deduplication and 2:1 SBS aspect correction, 7-color text color picker (`White`, `Yellow`, `Green`, `Orange`, `Cyan`, `Magenta`, `Blue`), adjustable size, and `-80°` to `+80°` vertical positioning.
+  - External `.srt` / `.ass` / `.ssa` / `.vtt` auto-loading and manual browsing, plus embedded text & **PGS / VobSub bitmap subtitles** (with 2:1 SBS aspect correction and deduplication), 7-color text color picker (`White`, `Yellow`, `Green`, `Orange`, `Cyan`, `Magenta`, `Blue`), adjustable size, and `-80°` to `+80°` vertical positioning.
 - **Media Sources & Built-in Browser**
-  - **SMB2 / SMB3 Network Shares** via SMBJ + DCERPC share enumeration with local HTTP range-streaming proxy.
-  - **Jellyfin WebSocket Cast & Sync** inside the **Network** tab — cast directly from Jellyfin web/mobile/WebView to **PW VR Player** with live Play/Pause/Seek/Stop control and Resume/Watched progress reporting.
-  - **Local Quest Storage** via Android MediaStore + All Files Access fallback for external subtitle browsing.
+  - **SMB2 / SMB3 Network Shares** (SMBJ + local proxy on Quest 3; async non-blocking native UNC with 2.5 s timeout on Windows) with saved servers and per-folder scroll memory.
+  - **Jellyfin WebSocket Cast & Sync** inside the **Network** tab — cast directly from Jellyfin web/mobile/WebView to **PW VR Player** with remote Play/Pause/Seek/Stop and Resume/Watched progress sync.
+  - **Local Files:** Quest MediaStore scanner on Quest 3; two-column **Drive & Folder Browser** with **Up** navigation and persistent scroll memory on Windows.
   - **Direct Stream URLs** with 5-item history and VR soft keyboard.
-  - **Integrated Native WebView** rendered via Android `VirtualDisplay` + `Presentation` onto either a **Flat** (`OpenXRCompositionLayerQuad`) or **Curved** (`OpenXRCompositionLayerCylinder`) surface, with resizable borders, HTML `<select>` compatibility, and one-click video link interception.
-- **VR Ergonomics & Controls**
+  - **Integrated Native WebView** *(Quest 3)* with **Flat / Curve** surface toggle, resizable borders, dual-target soft keyboard, and one-click video link interception.
+- **VR Ergonomics, Controllers & Hand Tracking**
   - **Passthrough ON by default** (clears cleanly to passthrough when closing a video).
-  - **Quest Controllers & Hand Tracking:** Quest controller meshes, tracked hand visuals, trigger/pinch UI interaction, click outside UI to hide, two-hand pinch to summon UI in hand-tracking mode.
-  - **Quick Controls:** `A/X` for Play/Pause, thumbstick Left/Right for `-10s` / `+30s` seek (or browser Left/Right arrows in WebView), thumbstick Up/Down for list scrolling, and Grip button to drag the video screen or reposition the UI / WebView vertically (remembered across restarts).
+  - **Quest 3 Hand Tracking & Left-Hand Pinch Playback Menu:** Tracked hand visuals, single-hand pinch UI clicks, both-hand pinch to summon hidden main UI, plus a compact 3-row **Left-Hand Pinch Quick Playback Menu** (top tactile time seek bar; Prev / `-10s` / Play-Pause / `+30s` / Next in folder; Passthrough / Center / Show UI) operated directly with your right index finger.
+  - **Cross-Platform VR Controllers:** Supports Meta Touch, Pimax, Valve Index, HTC Vive, WMR, and KHR Simple Controller — `A/X` Play/Pause, `B/Y` Re-Center, thumbstick Left/Right seek (`-10s`/`+30s`), thumbstick Up/Down scroll, and vertical-only **Grip** drag for video pitch or UI/WebView height (saved across restarts).
 - **Multilingual UI**
-  - Instant UI switching between **English**, **中文 (Chinese)**, and **Español (Spanish)** with CJK system font support on Quest 3.
+  - Instant switching between **English**, **中文 (Chinese)**, and **Español (Spanish)**.
 
 ---
 
@@ -77,7 +83,10 @@ Resizable in-VR browser with **Flat / Curve** surface toggle, address bar histor
 ```text
 .
 ├── scenes/                     # Main OpenXR scene (main.tscn)
-├── scripts/                    # GDScript player, VR UI, pointer/hand input, subtitles, i18n
+├── scripts/                    # GDScript player, VR UI, pointer/hand input, palm menu, Windows stage/bridge, subtitles, i18n
+├── addons/
+│   ├── pw_win_player/          # Native Windows libmpv GDExtension (C++ source, build script, Windows DLL)
+│   └── godotopenxrvendors/     # Godot OpenXR Vendors plugin (Meta Quest passthrough & hand tracking)
 ├── android/build/
 │   ├── build.gradle            # Media3 ExoPlayer, FFmpeg decoder, SMBJ & WebView dependencies
 │   └── src/main/java/com/pwplayer/exo/
@@ -85,34 +94,35 @@ Resizable in-VR browser with **Flat / Curve** surface toggle, address bar histor
 │       ├── StereoSurfaceRenderer.kt    # OpenGL ES stereo/fisheye surface router
 │       ├── SmbClientManager.kt         # SMB2/SMB3 share browser & HTTP range streaming server
 │       └── WebViewManager.kt           # VirtualDisplay + Presentation native Android WebView
-├── addons/godotopenxrvendors/  # Godot OpenXR Vendors plugin (Meta Quest passthrough & hand tracking)
 ├── docs/
-│   ├── USER_GUIDE.md           # Detailed usage, controller buttons & hand gesture instructions
+│   ├── USER_GUIDE_QUEST3.md    # Meta Quest 3 user guide
+│   ├── USER_GUIDE_WINDOWS.md   # Windows OpenXR (PCVR) user guide
 │   └── screenshots/            # UI screenshots displayed above
+├── Changelog.txt               # Version history & release notes
+├── openxr_action_map.tres      # Multi-controller OpenXR action map (Touch, Index, Vive, WMR, Simple, Hand)
 ├── project.godot               # Godot 4.7 project configuration
-└── export_presets.cfg          # Meta Quest 3 Android export preset
+└── export_presets.cfg          # Meta Quest 3 (Android) & Windows Desktop export presets
 ```
 
 ---
 
-## Building for Meta Quest 3
+## Building from Source
 
-### Prerequisites
-- **Godot 4.7.2-stable** (with Android Export Templates installed)
-- **Android SDK** (API 36 / minSdk 29) & **JDK 17**
-- **Meta Quest 3** with Developer Mode & USB Debugging (`adb`) enabled
+### Meta Quest 3 (Android)
+- **Prerequisites:** Godot 4.7.2-stable (+ Android Export Templates), Android SDK (API 36 / minSdk 29), JDK 17, Meta Quest 3 with USB Debugging enabled.
+- Copy `godot-lib.template_debug.aar` and `godot-lib.template_release.aar` from Godot 4.7.2's Android export template (`android_source.zip`) into `android/build/libs/debug/` and `android/build/libs/release/` (without overwriting `build.gradle` or `src/`).
+- Export & install:
+  ```bash
+  godot --headless --export-debug "Meta Quest 3" "builds/PWPlayer-Quest3.apk"
+  adb install -r builds/PWPlayer-Quest3.apk
+  ```
 
-### Setup & Export
-1. Clone this repository and open `project.godot` in **Godot 4.7.2**.
-2. Godot's large template libraries (`android/build/libs/debug/godot-lib.template_debug.aar` and `release/godot-lib.template_release.aar`) are excluded from Git due to GitHub's 100 MB file limit. Copy those two `.aar` files from Godot 4.7.2's Android export template (`android_source.zip`) into `android/build/libs/debug/` and `android/build/libs/release/` (without overwriting `android/build/build.gradle` or `android/build/src/`).
-3. Export the APK using the **Meta Quest 3** preset (`Project → Export → Meta Quest 3`) or via CLI:
-   ```bash
-   godot --headless --export-debug "Meta Quest 3" "builds/PWPlayer-Quest3.apk"
-   ```
-4. Install onto your Meta Quest 3:
-   ```bash
-   adb install -r builds/PWPlayer-Quest3.apk
-   ```
+### Windows OpenXR (PCVR)
+- **Prerequisites:** Godot 4.7.2-stable (+ Windows Export Templates), `libmpv-2.dll` (x86_64, placed in `addons/pw_win_player/bin/`), and MinGW64 `g++` if rebuilding `pw_win_player.windows.x86_64.dll` via `addons/pw_win_player/src/build_windows.ps1`.
+- Export:
+  ```bash
+  godot --headless --export-release "Windows Desktop" "builds/windows/PWPlayer-Windows.exe"
+  ```
 
 ---
 
