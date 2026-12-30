@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-<img width="456" height="456" alt="PW VR Player Logo" src="https://github.com/user-attachments/assets/bcf720f3-3873-4366-99dd-a68a562134d4" />
+  <img width="900" height="270" alt="meta_hero_cover_3000x900" src="https://github.com/user-attachments/assets/bba9af9e-cdf7-4665-adf3-251583eb527a" />
 </p>
 
 **PW VR Player** is a **superfast, lightweight**, standalone dual-platform VR video & image player for **Meta Quest 3 (Android)** and **Windows OpenXR (PCVR)** built with **Godot 4.7** — with **no SteamVR required**.
