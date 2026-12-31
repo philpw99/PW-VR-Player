@@ -1,6 +1,24 @@
 PW VR Player - Changelog
 ========================
 
+v1.5.0 (2026-12-30)
+-------------------
+DeoVR Alpha-Pack Passthrough Playback (Meta Quest 3):
+- Added native GLES shader unpacking for DeoVR's 40%-scaled 6-segment red-channel corner alpha matte in VR180 Fisheye mode, composited over Quest 3 Passthrough via OpenXR alpha_blend.
+- Implemented alpha-first early-exit + edge-only 4-tap diagonal anti-aliasing in StereoSurfaceRenderer for smooth silhouette edges at locked 72 FPS.
+- Added automatic filename detection (_alpha, -alpha, alphapack, alpha-pack, alpha_pack) and a one-tap "Alpha Pack" toggle button on the Player tab (Quest/Android only; localized in English, Chinese, and Spanish).
+- Unlocked the Distance slider in Alpha-Pack mode (0.60m - 1.50m, default 0.80m) with a live meter readout so the cutout subject stays room-anchored during 6DoF head movement without clipping UI, hands, or subtitles.
+
+Quest 3 Performance Optimization:
+- Disabled anti-aliasing (MSAA 3D/2D, FXAA, UI MSAA, and 1.5x render target multiplier) on Quest 3 / Android for higher frame rate stability during high-resolution playback.
+
+Emby Remote Cast API Support (All Platforms):
+- Added a dedicated Emby sub-tab under Network (SMB | DLNA | Jellyfin | Emby) with independent credentials, WebSocket remote cast playback, transport controls, and Resume/Watched progress sync.
+
+New Platform Ports — Pico & Samsung Galaxy XR (Android XR):
+- Added Pico (OpenXR Pico plugin) and Android XR / Samsung Galaxy XR (OpenXR Android XR plugin, target SDK 35) builds alongside Meta Quest 3 (target SDK 34) and Windows OpenXR.
+- Added unshaded fallback controller meshes, non-Meta pose handling, and dynamic headset model reporting for non-Meta OpenXR headsets.
+
 v1.4.0 (2026-12-29)
 -------------------
 DLNA Streaming (Windows & Meta Quest 3):

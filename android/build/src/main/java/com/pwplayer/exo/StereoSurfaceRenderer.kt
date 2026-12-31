@@ -51,13 +51,22 @@ class StereoSurfaceRenderer {
             uniform mat4 uStMatrix;
             uniform vec2 uUvOffset;
             uniform vec2 uUvScale;
+            uniform vec2 uTexelSize;
             uniform int uFisheye;
+            uniform int uAlphaPack;
 
             const float PI = 3.14159265359;
             const float HALF_PI = 1.57079632679;
 
+            float sampleAlphaClamped(vec2 pos, vec2 lo, vec2 hi) {
+                vec2 p = clamp(pos, lo, hi);
+                vec2 uv = (uStMatrix * vec4(p.x, 1.0 - p.y, 0.0, 1.0)).xy;
+                return texture2D(sTexture, uv).r;
+            }
+
             void main() {
                 vec2 srcUv = vLocalUv;
+                float fishEdge = 1.0;
                 if (uFisheye == 1) {
                     // Convert VR180 Equirectangular output coordinates to 180-deg equidistant Fisheye UV.
                     float lon = (vLocalUv.x - 0.5) * PI;
@@ -69,16 +78,90 @@ class StereoSurfaceRenderer {
                     float theta = acos(z);
                     float r = theta / HALF_PI;
                     if (r > 1.0) {
-                        gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+                        gl_FragColor = (uAlphaPack == 1)
+                            ? vec4(0.0, 0.0, 0.0, 0.0)
+                            : vec4(0.0, 0.0, 0.0, 1.0);
                         return;
                     }
+                    fishEdge = smoothstep(1.0, 0.992, r);
                     float lenXY = length(vec2(x, y));
                     vec2 dirXY = (lenXY > 0.00001) ? (vec2(x, y) / lenXY) : vec2(0.0, 0.0);
                     srcUv = vec2(0.5) + dirXY * (r * 0.5);
                 }
                 vec2 subUv = clamp(srcUv, 0.0, 1.0) * uUvScale + uUvOffset;
+
+                if (uAlphaPack == 1) {
+                    // DeoVR Alpha-Pack spec: 40%-scaled red-channel alpha matte split into 6 segments
+                    // in the dead corners around the SBS fisheye circles (top-down image coords: my = 1 - subUv.y).
+                    float mx = clamp(subUv.x, 0.0, 1.0);
+                    float my = clamp(1.0 - subUv.y, 0.0, 1.0);
+                    vec2 halfTex = uTexelSize * 0.5;
+                    float ax;
+                    float axLo;
+                    float axHi;
+                    if (mx < 0.5) {
+                        ax = 0.4 + mx * 0.4;
+                        axLo = 0.4 + halfTex.x;
+                        axHi = 0.6 - halfTex.x;
+                    } else if (mx < 0.75) {
+                        ax = 0.9 + (mx - 0.5) * 0.4;
+                        axLo = 0.9 + halfTex.x;
+                        axHi = 1.0 - halfTex.x;
+                    } else {
+                        ax = (mx - 0.75) * 0.4;
+                        axLo = 0.0 + halfTex.x;
+                        axHi = 0.1 - halfTex.x;
+                    }
+                    float ay;
+                    float ayLo;
+                    float ayHi;
+                    if (my < 0.5) {
+                        ay = 0.8 + my * 0.4;
+                        ayLo = 0.8 + halfTex.y;
+                        ayHi = 1.0 - halfTex.y;
+                    } else {
+                        ay = (my - 0.5) * 0.4;
+                        ayLo = 0.0 + halfTex.y;
+                        ayHi = 0.2 - halfTex.y;
+                    }
+
+                    // Sample alpha FIRST: transparent background (~65%) exits in 1 OES fetch without
+                    // fetching RGB, and solid interior (~32%) skips edge filtering (2 fetches total).
+                    vec2 center = vec2(ax, ay);
+                    vec2 lo = vec2(axLo, ayLo);
+                    vec2 hi = vec2(axHi, ayHi);
+                    float rawAlpha = sampleAlphaClamped(center, lo, hi);
+                    if (rawAlpha <= 0.06) {
+                        gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+                        return;
+                    }
+
+                    vec2 texUv = (uStMatrix * vec4(subUv, 0.0, 1.0)).xy;
+                    vec4 color = texture2D(sTexture, texUv);
+
+                    if (rawAlpha >= 0.94) {
+                        gl_FragColor = vec4(color.rgb * fishEdge, fishEdge);
+                        return;
+                    }
+
+                    // Edge-only (~3% of pixels): 4 diagonal bilinear taps smooth 40% matte & 4:2:0 chroma steps.
+                    vec2 stepUv = uTexelSize * 1.25;
+                    float diagAvg = (
+                        sampleAlphaClamped(center + vec2( stepUv.x,  stepUv.y), lo, hi) +
+                        sampleAlphaClamped(center + vec2(-stepUv.x,  stepUv.y), lo, hi) +
+                        sampleAlphaClamped(center + vec2( stepUv.x, -stepUv.y), lo, hi) +
+                        sampleAlphaClamped(center + vec2(-stepUv.x, -stepUv.y), lo, hi)
+                    ) * 0.25;
+                    float edgeMask = smoothstep(0.06, 0.16, rawAlpha) * smoothstep(0.94, 0.84, rawAlpha);
+                    float filtered = mix(rawAlpha, rawAlpha * 0.4 + diagAvg * 0.6, edgeMask);
+                    float alpha = smoothstep(0.14, 0.86, filtered) * fishEdge;
+                    gl_FragColor = vec4(color.rgb * alpha, alpha);
+                    return;
+                }
+
                 vec2 texUv = (uStMatrix * vec4(subUv, 0.0, 1.0)).xy;
-                gl_FragColor = texture2D(sTexture, texUv);
+                vec4 color = texture2D(sTexture, texUv);
+                gl_FragColor = vec4(color.rgb, 1.0);
             }
         """
 
@@ -121,7 +204,9 @@ class StereoSurfaceRenderer {
     private var uStMatrixLoc: Int = -1
     private var uUvOffsetLoc: Int = -1
     private var uUvScaleLoc: Int = -1
+    private var uTexelSizeLoc: Int = -1
     private var uFisheyeLoc: Int = -1
+    private var uAlphaPackLoc: Int = -1
 
     private val stMatrix = FloatArray(16)
     private val vertexBuffer: FloatBuffer
@@ -130,11 +215,12 @@ class StereoSurfaceRenderer {
     @Volatile var stereoMode: Int = MODE_MONO
     @Volatile var swapEyes: Boolean = false
     @Volatile var fisheyeMode: Boolean = false
+    @Volatile var alphaPackMode: Boolean = false
     @Volatile private var frameAvailable = false
     @Volatile private var hasFrame = false
 
-    private var videoWidth = 1920
-    private var videoHeight = 1080
+    @Volatile private var videoWidth = 1920
+    @Volatile private var videoHeight = 1080
     private var released = false
 
     init {
@@ -333,7 +419,9 @@ class StereoSurfaceRenderer {
         uStMatrixLoc = GLES20.glGetUniformLocation(program, "uStMatrix")
         uUvOffsetLoc = GLES20.glGetUniformLocation(program, "uUvOffset")
         uUvScaleLoc = GLES20.glGetUniformLocation(program, "uUvScale")
+        uTexelSizeLoc = GLES20.glGetUniformLocation(program, "uTexelSize")
         uFisheyeLoc = GLES20.glGetUniformLocation(program, "uFisheye")
+        uAlphaPackLoc = GLES20.glGetUniformLocation(program, "uAlphaPack")
 
         val st = SurfaceTexture(oesTextureId)
         st.setDefaultBufferSize(videoWidth, videoHeight)
@@ -425,7 +513,7 @@ class StereoSurfaceRenderer {
         val h = heightArr[0].coerceAtLeast(1)
 
         GLES20.glViewport(0, 0, w, h)
-        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glClearColor(0f, 0f, 0f, if (alphaPackMode) 0f else 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
         GLES20.glUseProgram(program)
@@ -435,7 +523,11 @@ class StereoSurfaceRenderer {
         GLES20.glUniformMatrix4fv(uStMatrixLoc, 1, false, stMatrix, 0)
         GLES20.glUniform2f(uUvOffsetLoc, uvOffsetX, uvOffsetY)
         GLES20.glUniform2f(uUvScaleLoc, uvScaleX, uvScaleY)
+        val tw = videoWidth.coerceAtLeast(64).toFloat()
+        val th = videoHeight.coerceAtLeast(64).toFloat()
+        GLES20.glUniform2f(uTexelSizeLoc, 1f / tw, 1f / th)
         GLES20.glUniform1i(uFisheyeLoc, if (fisheyeMode) 1 else 0)
+        GLES20.glUniform1i(uAlphaPackLoc, if (alphaPackMode) 1 else 0)
 
         GLES20.glEnableVertexAttribArray(aPositionLoc)
         GLES20.glVertexAttribPointer(aPositionLoc, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)

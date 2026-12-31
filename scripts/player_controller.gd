@@ -37,6 +37,9 @@ signal language_changed(lang: String)
 signal jellyfin_state_changed(connected: bool, status_text: String)
 signal jellyfin_activity(msg: String)
 signal jellyfin_cast_started
+signal emby_state_changed(connected: bool, status_text: String)
+signal emby_activity(msg: String)
+signal emby_cast_started
 signal dlna_servers_updated(servers: Array, scanning: bool)
 signal dlna_browse_received(result: Dictionary)
 
@@ -90,12 +93,14 @@ var projection_mode: int = ProjectionMode.FLAT
 var flat_sub_mode: int = FlatSubMode.FLAT
 var flat_half_mode: bool = false
 var vr180_sub_mode: int = VR180SubMode.EQUIRECT
+var alpha_pack_enabled: bool = false
 var stereo_mode: int = StereoMode.MONO
 var swap_eyes: bool = false
 var passthrough_enabled: bool = true
 var _desired_passthrough: bool = true
 var screen_scale: float = 1.0
 var screen_distance: float = 3.2
+var alpha_pack_distance: float = 0.8
 var looping_enabled: bool = false
 var playback_speed: float = 1.0
 var current_title: String = "No video loaded"
@@ -178,8 +183,10 @@ var _embedded_cue_bmp_size: Vector2i = Vector2i.ZERO
 var audio_tracks: Array = []
 var _active_audio_idx: int = -1
 
-# Jellyfin WebSocket Cast + playback progress sync state
+# Jellyfin & Emby WebSocket Cast + playback progress sync state
 var _jellyfin: JellyfinClientScript = null
+var _emby: JellyfinClientScript = null
+var _active_cast_client: JellyfinClientScript = null
 var _jf_item_id: String = ""
 var _jf_media_source_id: String = ""
 var _jf_play_session_id: String = ""
@@ -241,6 +248,7 @@ func _ready() -> void:
 	_apply_overall_aa()
 	_init_subtitle_label()
 	_init_jellyfin()
+	_init_emby()
 	_init_dlna()
 	_init_exo_plugin()
 	_init_win_player()
@@ -324,6 +332,7 @@ func _load_view_settings() -> void:
 	flat_sub_mode = clampi(int(cfg.get_value("video", "flat_sub_mode", flat_sub_mode)), FlatSubMode.FLAT, FlatSubMode.CURVE)
 	flat_half_mode = bool(cfg.get_value("video", "flat_half_mode", flat_half_mode))
 	vr180_sub_mode = clampi(int(cfg.get_value("video", "vr180_sub_mode", vr180_sub_mode)), VR180SubMode.EQUIRECT, VR180SubMode.FISHEYE)
+	alpha_pack_distance = clampf(float(cfg.get_value("video", "alpha_pack_distance", alpha_pack_distance)), 0.6, 1.5)
 	stereo_mode = clampi(int(cfg.get_value("video", "stereo_mode", stereo_mode)), StereoMode.MONO, StereoMode.TB)
 	subtitle_size = clampf(float(cfg.get_value("subtitle", "size", subtitle_size)), 0.5, 2.0)
 	subtitle_pos_deg = clampf(float(cfg.get_value("subtitle", "pos_deg", subtitle_pos_deg)), SUBTITLE_MIN_DEG, SUBTITLE_MAX_DEG)
@@ -344,6 +353,7 @@ func _save_view_settings() -> void:
 	cfg.set_value("video", "flat_sub_mode", flat_sub_mode)
 	cfg.set_value("video", "flat_half_mode", flat_half_mode)
 	cfg.set_value("video", "vr180_sub_mode", vr180_sub_mode)
+	cfg.set_value("video", "alpha_pack_distance", alpha_pack_distance)
 	cfg.set_value("video", "stereo_mode", stereo_mode)
 	cfg.set_value("subtitle", "size", subtitle_size)
 	cfg.set_value("subtitle", "pos_deg", subtitle_pos_deg)
@@ -420,15 +430,21 @@ func _on_xr_session_begun() -> void:
 	_apply_overall_aa()
 
 func _apply_overall_aa() -> void:
+	var is_android := (OS.get_name() == "Android")
 	var vp := _get_xr_viewport()
 	if vp:
-		vp.msaa_3d = Viewport.MSAA_2X
-		vp.msaa_2d = Viewport.MSAA_2X
-		vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+		if is_android:
+			vp.msaa_3d = Viewport.MSAA_DISABLED
+			vp.msaa_2d = Viewport.MSAA_DISABLED
+			vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+		else:
+			vp.msaa_3d = Viewport.MSAA_2X
+			vp.msaa_2d = Viewport.MSAA_2X
+			vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
 		vp.anisotropic_filtering_level = Viewport.ANISOTROPY_4X
 		vp.texture_mipmap_bias = -0.35
 
-	var aa_mult := 1.0 if OS.get_name() == "Windows" else OVERALL_AA_MULTIPLIER
+	var aa_mult := 1.0 if (OS.get_name() == "Windows" or is_android) else OVERALL_AA_MULTIPLIER
 	if _xr_interface and _xr_interface.is_initialized():
 		_xr_interface.render_target_size_multiplier = aa_mult
 		if vp:
@@ -439,7 +455,7 @@ func _apply_overall_aa() -> void:
 	if ui_anchor:
 		var ui_vp := ui_anchor.get_node_or_null("UISubViewport") as SubViewport
 		if ui_vp:
-			ui_vp.msaa_2d = Viewport.MSAA_2X
+			ui_vp.msaa_2d = Viewport.MSAA_DISABLED if is_android else Viewport.MSAA_2X
 			ui_vp.anisotropic_filtering_level = Viewport.ANISOTROPY_4X
 
 	for layer in [quad_left, quad_right, cyl_left, cyl_right, eq_left, eq_right, webview_quad, webview_cylinder]:
@@ -662,12 +678,12 @@ func _process(delta: float) -> void:
 				vr_ui.update_timeline(pos_ms, dur_ms, playing)
 			timeline_updated.emit(pos_ms, dur_ms, playing)
 
-	if not _jf_item_id.is_empty() and _jellyfin != null:
+	if not _jf_item_id.is_empty() and _active_cast_client != null:
 		_jf_last_pos_ms = _get_active_position_ms()
 		_jf_progress_timer += delta
 		if _jf_progress_timer >= 10.0:
 			_jf_progress_timer = 0.0
-			_jellyfin.report_playback_progress(
+			_active_cast_client.report_playback_progress(
 				_jf_item_id, _jf_media_source_id, _jf_play_session_id,
 				_jf_last_pos_ms, not is_playing, "TimeUpdate"
 			)
@@ -683,6 +699,9 @@ func get_active_sub_mode() -> int:
 
 func is_fisheye_active() -> bool:
 	return projection_mode == ProjectionMode.VR180 and vr180_sub_mode == VR180SubMode.FISHEYE
+
+func is_alpha_pack_active() -> bool:
+	return alpha_pack_enabled and is_fisheye_active() and (OS.get_name() == "Android")
 
 func _get_active_layer_pair() -> Array:
 	match projection_mode:
@@ -739,8 +758,18 @@ func _apply_projection_visibility() -> void:
 		eq_right.upper_vertical_angle = SPHERE_HALF_V
 		eq_right.lower_vertical_angle = SPHERE_HALF_V
 
+	var alpha_on := is_alpha_pack_active()
+	var eq_hole_punch := not (alpha_on and passthrough_enabled)
+	if eq_left:
+		eq_left.alpha_blend = alpha_on
+		eq_left.enable_hole_punch = eq_hole_punch
+	if eq_right:
+		eq_right.alpha_blend = alpha_on
+		eq_right.enable_hole_punch = eq_hole_punch
+
 	if _exo_plugin:
 		_exo_plugin.setFisheyeMode(is_fisheye_active())
+		_exo_plugin.setAlphaPackMode(alpha_on)
 	_sync_layer_surface_sizes()
 	_apply_screen_transform()
 	_surfaces_bound = false
@@ -802,9 +831,10 @@ func _apply_screen_transform() -> void:
 			c.rotation = Vector3.ZERO
 
 	# Spherical surface centered at viewer (local -Z faces forward)
+	var eq_radius := alpha_pack_distance if is_alpha_pack_active() else 12.0
 	for eq in [eq_left, eq_right]:
 		if eq:
-			eq.radius = 12.0
+			eq.radius = eq_radius
 			eq.fallback_segments = 48
 			eq.position = Vector3.ZERO
 			eq.rotation = Vector3.ZERO
@@ -1004,6 +1034,7 @@ func load_video(path_or_url: String, display_name: String = "") -> void:
 	if _exo_plugin:
 		_exo_plugin.setStereoMode(stereo_mode)
 		_exo_plugin.setFisheyeMode(is_fisheye_active())
+		_exo_plugin.setAlphaPackMode(is_alpha_pack_active())
 		_exo_plugin.setSwapEyes(swap_eyes)
 		_bind_active_surfaces(true)
 		_exo_plugin.loadUri(path_or_url)
@@ -1043,6 +1074,7 @@ func load_local_video(uri_or_path: String, display_name: String = "", file_path:
 	if _exo_plugin:
 		_exo_plugin.setStereoMode(stereo_mode)
 		_exo_plugin.setFisheyeMode(is_fisheye_active())
+		_exo_plugin.setAlphaPackMode(is_alpha_pack_active())
 		_exo_plugin.setSwapEyes(swap_eyes)
 		_bind_active_surfaces(true)
 		_exo_plugin.loadLocalVideo(uri_or_path, file_path, rel_folder, current_title)
@@ -1058,8 +1090,20 @@ func _auto_detect_format(title: String) -> void:
 	var new_flat_sub := flat_sub_mode
 	var new_vr180_sub := vr180_sub_mode
 	var new_stereo := stereo_mode
+	var new_alpha_pack := false
 
-	if "fisheye" in lower or "fish" in lower:
+	if OS.get_name() == "Android" and (
+		"_alpha" in lower
+		or "-alpha" in lower
+		or "alphapack" in lower
+		or "alpha-pack" in lower
+		or "alpha_pack" in lower
+	):
+		new_alpha_pack = true
+		new_proj = ProjectionMode.VR180
+		new_vr180_sub = VR180SubMode.FISHEYE
+		new_stereo = StereoMode.SBS
+	elif "fisheye" in lower or "fish" in lower:
 		new_proj = ProjectionMode.VR180
 		new_vr180_sub = VR180SubMode.FISHEYE
 	elif "180" in lower or "vr180" in lower:
@@ -1071,24 +1115,39 @@ func _auto_detect_format(title: String) -> void:
 		new_proj = ProjectionMode.FLAT
 		new_flat_sub = FlatSubMode.CURVE
 
-	if "sbs" in lower or "lr" in lower or "side-by-side" in lower or "side_by_side" in lower:
-		new_stereo = StereoMode.SBS
-	elif "tb" in lower or "ou" in lower or "top-bottom" in lower or "over_under" in lower or "over-under" in lower:
-		new_stereo = StereoMode.TB
-	elif "mono" in lower or "2d" in lower:
-		new_stereo = StereoMode.MONO
+	if not new_alpha_pack:
+		if "sbs" in lower or "lr" in lower or "side-by-side" in lower or "side_by_side" in lower:
+			new_stereo = StereoMode.SBS
+		elif "tb" in lower or "ou" in lower or "top-bottom" in lower or "over_under" in lower or "over-under" in lower:
+			new_stereo = StereoMode.TB
+		elif "mono" in lower or "2d" in lower:
+			new_stereo = StereoMode.MONO
 
-	if new_proj != projection_mode or new_flat_sub != flat_sub_mode or new_vr180_sub != vr180_sub_mode or new_stereo != stereo_mode:
+	if (
+		new_proj != projection_mode
+		or new_flat_sub != flat_sub_mode
+		or new_vr180_sub != vr180_sub_mode
+		or new_stereo != stereo_mode
+		or new_alpha_pack != alpha_pack_enabled
+	):
 		projection_mode = new_proj
 		flat_sub_mode = new_flat_sub
 		vr180_sub_mode = new_vr180_sub
 		stereo_mode = new_stereo
+		alpha_pack_enabled = new_alpha_pack
+		if alpha_pack_enabled:
+			if video_stage and xr_camera:
+				video_stage.global_position = xr_camera.global_position
+			_desired_passthrough = true
+			_apply_environment(true)
 		_apply_projection_visibility()
 		_apply_subtitle_sprite_scale()
 		settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
 
 func set_projection_mode(mode: int) -> void:
 	projection_mode = clampi(mode, ProjectionMode.FLAT, ProjectionMode.VR360)
+	if not is_fisheye_active():
+		alpha_pack_enabled = false
 	_save_view_settings()
 	_apply_projection_visibility()
 	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
@@ -1101,9 +1160,31 @@ func set_sub_mode(sub: int) -> void:
 			vr180_sub_mode = clampi(sub, VR180SubMode.EQUIRECT, VR180SubMode.FISHEYE)
 		ProjectionMode.VR360:
 			pass # VR360 only supports EquiRect
+	if not is_fisheye_active():
+		alpha_pack_enabled = false
 	_save_view_settings()
 	_apply_projection_visibility()
 	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
+
+func set_alpha_pack(enabled: bool) -> void:
+	if OS.get_name() != "Android":
+		alpha_pack_enabled = false
+		return
+	alpha_pack_enabled = enabled
+	if alpha_pack_enabled:
+		projection_mode = ProjectionMode.VR180
+		vr180_sub_mode = VR180SubMode.FISHEYE
+		stereo_mode = StereoMode.SBS
+		if video_stage and xr_camera:
+			video_stage.global_position = xr_camera.global_position
+		if _exo_plugin:
+			_exo_plugin.setStereoMode(stereo_mode)
+		_desired_passthrough = true
+		_apply_environment(true)
+	_apply_projection_visibility()
+	_apply_subtitle_sprite_scale()
+	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
+	player_controls_synced.emit()
 
 func set_flat_half_mode(half_enabled: bool) -> void:
 	flat_half_mode = half_enabled
@@ -1137,6 +1218,7 @@ func close_video() -> void:
 	_clear_audio_tracks()
 	active_source = MediaSource.NONE
 	_has_video_loaded = false
+	alpha_pack_enabled = false
 	current_title = "No video loaded"
 	video_width = 0
 	video_height = 0
@@ -1145,6 +1227,7 @@ func close_video() -> void:
 	is_playing = false
 	playback_state = "idle"
 	if _exo_plugin:
+		_exo_plugin.setAlphaPackMode(false)
 		_exo_plugin.closeVideo()
 	if _win_player:
 		_win_player.call("close_video")
@@ -1154,6 +1237,12 @@ func close_video() -> void:
 	for layer in [quad_left, quad_right, cyl_left, cyl_right, eq_left, eq_right]:
 		if layer:
 			layer.visible = false
+	if eq_left:
+		eq_left.alpha_blend = false
+		eq_left.enable_hole_punch = true
+	if eq_right:
+		eq_right.alpha_blend = false
+		eq_right.enable_hole_punch = true
 	_surfaces_bound = false
 	_desired_passthrough = true
 	_apply_environment(true)
@@ -1169,6 +1258,12 @@ func set_screen_scale(val: float) -> void:
 
 func set_screen_distance(val: float) -> void:
 	screen_distance = clampf(val, 1.5, 8.0)
+	_apply_screen_transform()
+	player_controls_synced.emit()
+
+func set_alpha_pack_distance(val: float) -> void:
+	alpha_pack_distance = clampf(val, 0.6, 1.5)
+	_save_view_settings()
 	_apply_screen_transform()
 	player_controls_synced.emit()
 
@@ -1334,6 +1429,11 @@ func _apply_environment(enable_passthrough: bool) -> void:
 		if dark_dome:
 			dark_dome.visible = not enable_passthrough
 
+	var eq_hole_punch := not (is_alpha_pack_active() and passthrough_enabled)
+	if eq_left:
+		eq_left.enable_hole_punch = eq_hole_punch
+	if eq_right:
+		eq_right.enable_hole_punch = eq_hole_punch
 	environment_changed.emit(passthrough_enabled)
 
 func set_folder_playlist(entries: Array[Dictionary], current_index: int) -> void:
@@ -1646,6 +1746,7 @@ func dlna_play(
 	if _exo_plugin:
 		_exo_plugin.setStereoMode(stereo_mode)
 		_exo_plugin.setFisheyeMode(is_fisheye_active())
+		_exo_plugin.setAlphaPackMode(is_alpha_pack_active())
 		_exo_plugin.setSwapEyes(swap_eyes)
 		_bind_active_surfaces(true)
 		_exo_plugin.loadUri(trimmed)
@@ -1698,8 +1799,52 @@ func _init_jellyfin() -> void:
 	_jellyfin.display_message.connect(func(hdr: String, txt: String):
 		status_message.emit("%s: %s" % [hdr, txt])
 	)
-	_jellyfin.play_requested.connect(_on_jellyfin_play_requested)
+	_jellyfin.play_requested.connect(func(payload: Dictionary): _on_cast_play_requested(_jellyfin, payload))
 	_jellyfin.playstate_command.connect(_on_jellyfin_playstate_command)
+
+func _init_emby() -> void:
+	_emby = JellyfinClientScript.new()
+	_emby.server_kind = "emby"
+	_emby.name = "EmbyClient"
+	add_child(_emby)
+	_emby.connection_state_changed.connect(func(conn: bool, txt: String):
+		emby_state_changed.emit(conn, txt)
+		if conn:
+			status_message.emit("Emby: " + txt)
+	)
+	_emby.activity_logged.connect(func(msg: String):
+		emby_activity.emit(msg)
+	)
+	_emby.display_message.connect(func(hdr: String, txt: String):
+		status_message.emit("%s: %s" % [hdr, txt])
+	)
+	_emby.play_requested.connect(func(payload: Dictionary): _on_cast_play_requested(_emby, payload))
+	_emby.playstate_command.connect(_on_jellyfin_playstate_command)
+
+func get_emby_config() -> Dictionary:
+	if _emby == null:
+		return { "server_url": "", "username": "", "password": "", "auto_connect": true, "connected": false }
+	return {
+		"server_url": _emby.server_url,
+		"username": _emby.username,
+		"password": _emby.password,
+		"auto_connect": _emby.auto_connect,
+		"connected": _emby.is_ws_connected()
+	}
+
+func emby_connect(url_in: String, user_in: String, pass_in: String, enable_auto: bool = true) -> void:
+	if _emby:
+		_emby.connect_to_server(url_in, user_in, pass_in, enable_auto)
+
+func emby_disconnect() -> void:
+	if _active_cast_client == _emby:
+		_stop_jellyfin_session()
+	if _emby:
+		_emby.disconnect_from_server()
+
+func emby_set_auto_connect(enabled: bool) -> void:
+	if _emby:
+		_emby.set_auto_connect(enabled)
 
 func get_jellyfin_config() -> Dictionary:
 	if _jellyfin == null:
@@ -1717,7 +1862,8 @@ func jellyfin_connect(url_in: String, user_in: String, pass_in: String, enable_a
 		_jellyfin.connect_to_server(url_in, user_in, pass_in, enable_auto)
 
 func jellyfin_disconnect() -> void:
-	_stop_jellyfin_session()
+	if _active_cast_client == _jellyfin:
+		_stop_jellyfin_session()
 	if _jellyfin:
 		_jellyfin.disconnect_from_server()
 
@@ -1728,9 +1874,10 @@ func jellyfin_set_auto_connect(enabled: bool) -> void:
 func _stop_jellyfin_session() -> void:
 	if _jf_item_id.is_empty():
 		return
-	var pos := int(_exo_plugin.getPositionMs()) if _exo_plugin != null else _jf_last_pos_ms
-	if _jellyfin != null:
-		_jellyfin.report_playback_stopped(_jf_item_id, _jf_media_source_id, _jf_play_session_id, pos)
+	var pos := _get_active_position_ms()
+	if _active_cast_client != null:
+		_active_cast_client.report_playback_stopped(_jf_item_id, _jf_media_source_id, _jf_play_session_id, pos)
+	_active_cast_client = null
 	_jf_item_id = ""
 	_jf_media_source_id = ""
 	_jf_play_session_id = ""
@@ -1738,15 +1885,17 @@ func _stop_jellyfin_session() -> void:
 	_jf_progress_timer = 0.0
 	_jf_last_pos_ms = 0
 
-func _on_jellyfin_play_requested(payload: Dictionary) -> void:
+func _on_cast_play_requested(client: JellyfinClientScript, payload: Dictionary) -> void:
 	var url := str(payload.get("url", "")).strip_edges()
 	if url.is_empty():
 		return
-	var title := str(payload.get("title", "Jellyfin Video"))
+	var is_emby := (client == _emby)
+	var title := str(payload.get("title", "Emby Video" if is_emby else "Jellyfin Video"))
 	if _webview_open:
 		set_webview_open(false)
 	_stop_jellyfin_session()
 
+	_active_cast_client = client
 	_jf_item_id = str(payload.get("item_id", ""))
 	_jf_media_source_id = str(payload.get("media_source_id", ""))
 	_jf_play_session_id = str(payload.get("play_session_id", ""))
@@ -1754,21 +1903,46 @@ func _on_jellyfin_play_requested(payload: Dictionary) -> void:
 	_jf_last_pos_ms = _jf_pending_seek_ms
 	_jf_progress_timer = 0.0
 
+	var is_img := bool(payload.get("is_image", false))
+	var ext_hint := str(payload.get("ext", ""))
 	_loading_jellyfin_item = true
-	load_video(url, title)
+	if is_img:
+		_folder_playlist.clear()
+		_folder_playlist_index = -1
+		_clear_active_smb_info()
+		_clear_active_local_info()
+		_clear_subtitle()
+		_clear_audio_tracks()
+		active_source = MediaSource.STREAM
+		_has_video_loaded = true
+		_arm_ui_auto_hide()
+		current_title = title
+		_auto_detect_format(current_title)
+		var req_id := _begin_image_load_common()
+		if _exo_plugin:
+			_exo_plugin.closeVideo()
+		_apply_projection_visibility()
+		video_info_updated.emit(current_title, 0, 0)
+		status_message.emit("Loading image: " + current_title)
+		_fetch_remote_image_async(req_id, url, ext_hint)
+	else:
+		load_video(url, title)
 	_loading_jellyfin_item = false
 
-	if _jellyfin != null:
-		_jellyfin.report_playback_start(_jf_item_id, _jf_media_source_id, _jf_play_session_id, _jf_pending_seek_ms, false)
+	if _active_cast_client != null:
+		_active_cast_client.report_playback_start(_jf_item_id, _jf_media_source_id, _jf_play_session_id, _jf_pending_seek_ms, false)
 		var sub_url := str(payload.get("subtitle_url", "")).strip_edges()
-		var sub_name := str(payload.get("subtitle_name", "Jellyfin.srt"))
+		var sub_name := str(payload.get("subtitle_name", "Emby.srt" if is_emby else "Jellyfin.srt"))
 		if not sub_url.is_empty():
 			var expected_item := _jf_item_id
-			_jellyfin.fetch_text_url(sub_url, func(ok: bool, content: String):
+			_active_cast_client.fetch_text_url(sub_url, func(ok: bool, content: String):
 				if ok and not content.is_empty() and _jf_item_id == expected_item:
 					_on_smb_sub_loaded(sub_name, content, "")
 			)
-	jellyfin_cast_started.emit()
+	if is_emby:
+		emby_cast_started.emit()
+	else:
+		jellyfin_cast_started.emit()
 
 func _on_jellyfin_playstate_command(cmd: String, seek_ms: int) -> void:
 	match cmd:
@@ -1789,8 +1963,8 @@ func _on_jellyfin_playstate_command(cmd: String, seek_ms: int) -> void:
 		"Seek":
 			_jf_last_pos_ms = maxi(0, seek_ms)
 			seek_to_ms(seek_ms)
-			if not _jf_item_id.is_empty() and _jellyfin != null:
-				_jellyfin.report_playback_progress(
+			if not _jf_item_id.is_empty() and _active_cast_client != null:
+				_active_cast_client.report_playback_progress(
 					_jf_item_id, _jf_media_source_id, _jf_play_session_id,
 					_jf_last_pos_ms, not is_playing, "TimeUpdate"
 				)
@@ -2226,10 +2400,9 @@ func _on_is_playing_changed(playing: bool) -> void:
 	elif not playing and _ui_auto_hide_countdown_active:
 		_cancel_ui_auto_hide()
 	state_updated.emit(playback_state, playing)
-	if not _jf_item_id.is_empty() and _jellyfin != null:
-		if _exo_plugin != null:
-			_jf_last_pos_ms = int(_exo_plugin.getPositionMs())
-		_jellyfin.report_playback_progress(
+	if not _jf_item_id.is_empty() and _active_cast_client != null:
+		_jf_last_pos_ms = _get_active_position_ms()
+		_active_cast_client.report_playback_progress(
 			_jf_item_id, _jf_media_source_id, _jf_play_session_id,
 			_jf_last_pos_ms, not playing, "Unpause" if playing else "Pause"
 		)
@@ -2331,6 +2504,7 @@ func smb_play(server_input: String, username: String, password: String, share: S
 	if _exo_plugin:
 		_exo_plugin.setStereoMode(stereo_mode)
 		_exo_plugin.setFisheyeMode(is_fisheye_active())
+		_exo_plugin.setAlphaPackMode(is_alpha_pack_active())
 		_exo_plugin.setSwapEyes(swap_eyes)
 		_bind_active_surfaces(true)
 		_exo_plugin.smbPlay(server_input, username, password, share, rel_path)

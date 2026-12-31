@@ -20,16 +20,13 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
-    <uses-permission
-        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage" />
 
     <application
         android:label="@string/godot_project_name_string"
         android:allowBackup="false"
         android:icon="@mipmap/icon"
-        android:appCategory="game"
-        android:isGame="true"
+        android:appCategory="video"
+        android:isGame="false"
         android:hasFragileUserData="false"
         android:requestLegacyExternalStorage="false"
         android:usesCleartextTraffic="true"

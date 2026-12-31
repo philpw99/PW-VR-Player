@@ -6,7 +6,7 @@ ext.versions = [
     // - 'platform/android/detect.py#get_min_target_api()'
     minSdk             : 24,
     // Also update 'platform/android/export/export_plugin.cpp#DEFAULT_TARGET_SDK_VERSION'
-    targetSdk          : 36,
+    targetSdk          : 34,
     buildTools         : '36.1.0',
     kotlinVersion      : '2.1.21',
     fragmentVersion    : '1.8.6',

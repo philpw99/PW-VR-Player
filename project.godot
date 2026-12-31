@@ -26,23 +26,21 @@ window/vsync/vsync_mode=0
 [rendering]
 
 renderer/rendering_method="mobile"
-renderer/rendering_method.mobile="mobile"
 textures/vram_compression/import_etc2_astc=true
-viewport/transparent_background=true
 environment/defaults/default_clear_color=Color(0, 0, 0, 1)
+viewport/transparent_background=true
 
 [xr]
 
 openxr/enabled=true
-openxr/startup_alert=false
 openxr/foveation_level=2
 openxr/foveation_dynamic=true
+openxr/startup_alert=false
+openxr/extensions/hand_tracking=true
+openxr/extensions/hand_tracking_unobstructed_data_source=true
+openxr/extensions/hand_interaction_profile=true
+shaders/enabled=true
 openxr/extensions/meta/passthrough=true
 openxr/extensions/meta/hand_tracking_aim=true
 openxr/extensions/meta/hand_tracking_mesh=true
 openxr/extensions/meta/render_model=true
-openxr/extensions/hand_tracking=true
-openxr/extensions/hand_tracking_unobstructed_data_source=true
-openxr/extensions/hand_interaction_profile=true
-openxr/extensions/automatically_request_runtime_permissions=true
-shaders/enabled=true

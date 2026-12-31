@@ -71,6 +71,7 @@ var _loop_btn: Button
 var _swap_btn: Button
 var _proj_btns: Array[Button] = []
 var _sub_mode_btns: Array[Button] = []
+var _alpha_pack_btn: Button
 var _stereo_btns: Array[Button] = []
 var _sub_enable_btn: Button
 var _sub_track_btn: Button
@@ -96,6 +97,7 @@ var _size_label: Label
 var _dist_label: Label
 var _size_slider: HSlider
 var _dist_slider: HSlider
+var _dist_val_label: Label
 
 # Network (SMB) tab widgets
 const MAX_SMB_SERVERS := 10
@@ -216,6 +218,25 @@ var _jf_kb_letter_btns: Array[Button] = []
 var _jf_connected: bool = false
 var _jf_has_custom_status: bool = false
 
+# Emby Cast tab widgets
+var _emby_server_input: LineEdit
+var _emby_user_input: LineEdit
+var _emby_pass_input: LineEdit
+var _emby_active_input: LineEdit
+var _emby_connect_btn: Button
+var _emby_auto_btn: Button
+var _emby_status_dot: ColorRect
+var _emby_status_label: Label
+var _emby_activity_scroll: ScrollContainer
+var _emby_activity_list: VBoxContainer
+var _emby_activity_empty: Label
+var _emby_kb_panel: PanelContainer
+var _emby_kb_title_label: Label
+var _emby_kb_active_key: String = "jf_server_lbl"
+var _emby_kb_letter_btns: Array[Button] = []
+var _emby_connected: bool = false
+var _emby_has_custom_status: bool = false
+
 func _ready() -> void:
 	_is_windows_local_browser = (OS.get_name() == "Windows")
 	_load_url_history()
@@ -286,6 +307,9 @@ func attach_controller(pc: PlayerController) -> void:
 	pc.jellyfin_state_changed.connect(_on_jellyfin_state_changed)
 	pc.jellyfin_activity.connect(_on_jellyfin_activity)
 	pc.jellyfin_cast_started.connect(_on_jellyfin_cast_started)
+	pc.emby_state_changed.connect(_on_emby_state_changed)
+	pc.emby_activity.connect(_on_emby_activity)
+	pc.emby_cast_started.connect(_on_emby_cast_started)
 	pc.dlna_servers_updated.connect(_on_dlna_servers_updated)
 	pc.dlna_browse_received.connect(_on_dlna_browse_received)
 	pc.environment_changed.connect(_on_environment_changed)
@@ -315,6 +339,17 @@ func attach_controller(pc: PlayerController) -> void:
 		_jf_auto_btn.set_pressed_no_signal(bool(jf_cfg.get("auto_connect", true)))
 	if bool(jf_cfg.get("connected", false)):
 		_on_jellyfin_state_changed(true, "Connected (WebSocket) • Ready for Jellyfin Cast")
+	var emby_cfg := pc.get_emby_config()
+	if _emby_server_input:
+		_emby_server_input.text = str(emby_cfg.get("server_url", ""))
+	if _emby_user_input:
+		_emby_user_input.text = str(emby_cfg.get("username", ""))
+	if _emby_pass_input:
+		_emby_pass_input.text = str(emby_cfg.get("password", ""))
+	if _emby_auto_btn:
+		_emby_auto_btn.set_pressed_no_signal(bool(emby_cfg.get("auto_connect", true)))
+	if bool(emby_cfg.get("connected", false)):
+		_on_emby_state_changed(true, "Connected (WebSocket) • Ready for Emby Cast")
 	_refresh_battery_label()
 	_refresh_close_video_btn()
 
@@ -334,12 +369,16 @@ func _sync_player_controls() -> void:
 	if _size_slider:
 		_size_slider.set_value_no_signal(controller.screen_scale)
 	if _dist_slider:
-		_dist_slider.set_value_no_signal(controller.screen_distance)
+		var dist_val := controller.alpha_pack_distance if controller.is_alpha_pack_active() else controller.screen_distance
+		_dist_slider.set_value_no_signal(dist_val)
+		_update_dist_val_label(dist_val)
 	if _sub_size_slider:
 		_sub_size_slider.set_value_no_signal(controller.subtitle_size)
 	if _sub_pos_slider:
 		_sub_pos_slider.set_value_no_signal(controller.subtitle_pos_deg)
 	_update_sub_pos_label(controller.subtitle_pos_deg)
+	if _alpha_pack_btn:
+		_alpha_pack_btn.set_pressed_no_signal(controller.alpha_pack_enabled)
 
 func _build_theme() -> void:
 	var th := Theme.new()
@@ -939,6 +978,18 @@ func _build_player_page(parent: Control) -> Control:
 		proj_mode_row.add_child(sb)
 		_sub_mode_btns.append(sb)
 
+	_alpha_pack_btn = Button.new()
+	_bind_tr(_alpha_pack_btn, "alpha_pack")
+	_alpha_pack_btn.toggle_mode = true
+	_alpha_pack_btn.visible = (OS.get_name() != "Windows")
+	_alpha_pack_btn.custom_minimum_size = Vector2(126, 42)
+	_alpha_pack_btn.add_theme_font_size_override("font_size", 18)
+	_alpha_pack_btn.toggled.connect(func(on: bool):
+		if controller:
+			controller.set_alpha_pack(on)
+	)
+	proj_mode_row.add_child(_alpha_pack_btn)
+
 	var pm_spacer := Control.new()
 	pm_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	proj_mode_row.add_child(pm_spacer)
@@ -1156,8 +1207,23 @@ func _build_player_page(parent: Control) -> Control:
 	_dist_slider.step = 0.1
 	_dist_slider.value = 3.2
 	_dist_slider.custom_minimum_size = Vector2(180, 36)
-	_dist_slider.value_changed.connect(func(v: float): if controller: controller.set_screen_distance(v))
+	_dist_slider.value_changed.connect(func(v: float):
+		_update_dist_val_label(v)
+		if controller:
+			if controller.is_alpha_pack_active():
+				controller.set_alpha_pack_distance(v)
+			else:
+				controller.set_screen_distance(v)
+	)
 	screen_row.add_child(_dist_slider)
+
+	_dist_val_label = Label.new()
+	_dist_val_label.custom_minimum_size = Vector2(64, 0)
+	_dist_val_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_dist_val_label.add_theme_font_size_override("font_size", 17)
+	_dist_val_label.add_theme_color_override("font_color", Color(0.75, 0.85, 0.96))
+	_update_dist_val_label(3.2)
+	screen_row.add_child(_dist_val_label)
 
 	var screen_spacer := Control.new()
 	screen_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1646,7 +1712,7 @@ func _build_network_page(parent: Control) -> Control:
 
 	_net_sub_btns.clear()
 	_net_sub_pages.clear()
-	var sub_keys := ["tab_smb", "tab_dlna", "tab_jellyfin"]
+	var sub_keys := ["tab_smb", "tab_dlna", "tab_jellyfin", "tab_emby"]
 	for i in range(sub_keys.size()):
 		var sb := Button.new()
 		_bind_tr(sb, sub_keys[i])
@@ -1699,6 +1765,7 @@ func _build_network_page(parent: Control) -> Control:
 	_net_sub_pages.append(_build_smb_panel(sub_stack))
 	_net_sub_pages.append(_build_dlna_panel(sub_stack))
 	_net_sub_pages.append(_build_jellyfin_page(sub_stack))
+	_net_sub_pages.append(_build_emby_page(sub_stack))
 	_select_network_subtab(0)
 
 	return net_root
@@ -1708,6 +1775,7 @@ func _select_network_subtab(sub_idx: int) -> void:
 		_record_current_smb_scroll(true)
 	_close_smb_keyboard()
 	_close_jf_keyboard()
+	_close_emby_keyboard()
 	_net_active_sub = clampi(sub_idx, 0, maxi(0, _net_sub_pages.size() - 1))
 	for i in range(_net_sub_pages.size()):
 		var is_active := (i == _net_active_sub)
@@ -3607,6 +3675,333 @@ func _on_jellyfin_cast_started() -> void:
 	_close_jf_keyboard()
 	_select_tab(0)
 
+func _build_emby_page(parent: Control) -> Control:
+	var page := VBoxContainer.new()
+	page.set_anchors_preset(Control.PRESET_FULL_RECT)
+	page.add_theme_constant_override("separation", 10)
+	parent.add_child(page)
+
+	var conn_row := HBoxContainer.new()
+	conn_row.add_theme_constant_override("separation", 8)
+	page.add_child(conn_row)
+
+	var srv_lbl := Label.new()
+	_bind_tr(srv_lbl, "jf_server_lbl")
+	srv_lbl.add_theme_font_size_override("font_size", 17)
+	conn_row.add_child(srv_lbl)
+
+	_emby_server_input = LineEdit.new()
+	_emby_server_input.placeholder_text = "http://192.168.1.100:8096"
+	_emby_server_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_emby_server_input.size_flags_stretch_ratio = 2.0
+	_emby_server_input.custom_minimum_size = Vector2(220, 44)
+	_emby_server_input.focus_entered.connect(func(): _open_emby_keyboard(_emby_server_input, "jf_server_lbl"))
+	_emby_server_input.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed:
+			_open_emby_keyboard(_emby_server_input, "jf_server_lbl")
+	)
+	conn_row.add_child(_emby_server_input)
+
+	var usr_lbl := Label.new()
+	_bind_tr(usr_lbl, "jf_user_lbl")
+	usr_lbl.add_theme_font_size_override("font_size", 17)
+	conn_row.add_child(usr_lbl)
+
+	_emby_user_input = LineEdit.new()
+	_emby_user_input.placeholder_text = "admin"
+	_emby_user_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_emby_user_input.size_flags_stretch_ratio = 0.85
+	_emby_user_input.custom_minimum_size = Vector2(110, 44)
+	_emby_user_input.focus_entered.connect(func(): _open_emby_keyboard(_emby_user_input, "jf_user_lbl"))
+	_emby_user_input.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed:
+			_open_emby_keyboard(_emby_user_input, "jf_user_lbl")
+	)
+	conn_row.add_child(_emby_user_input)
+
+	var pass_lbl := Label.new()
+	_bind_tr(pass_lbl, "jf_pass_lbl")
+	pass_lbl.add_theme_font_size_override("font_size", 17)
+	conn_row.add_child(pass_lbl)
+
+	_emby_pass_input = LineEdit.new()
+	_emby_pass_input.secret = true
+	_emby_pass_input.placeholder_text = _tr("smb_optional")
+	_emby_pass_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_emby_pass_input.size_flags_stretch_ratio = 0.85
+	_emby_pass_input.custom_minimum_size = Vector2(110, 44)
+	_emby_pass_input.focus_entered.connect(func(): _open_emby_keyboard(_emby_pass_input, "jf_pass_lbl"))
+	_emby_pass_input.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed:
+			_open_emby_keyboard(_emby_pass_input, "jf_pass_lbl")
+	)
+	conn_row.add_child(_emby_pass_input)
+
+	_emby_connect_btn = Button.new()
+	_emby_connect_btn.text = _tr("jf_connect")
+	_emby_connect_btn.focus_mode = Control.FOCUS_NONE
+	_emby_connect_btn.custom_minimum_size = Vector2(126, 44)
+	_emby_connect_btn.pressed.connect(func():
+		_close_emby_keyboard()
+		if controller == null:
+			return
+		if _emby_connected:
+			controller.emby_disconnect()
+		else:
+			var auto_on := _emby_auto_btn.button_pressed if _emby_auto_btn else true
+			controller.emby_connect(_emby_server_input.text, _emby_user_input.text, _emby_pass_input.text, auto_on)
+	)
+	conn_row.add_child(_emby_connect_btn)
+
+	var status_row := HBoxContainer.new()
+	status_row.add_theme_constant_override("separation", 10)
+	page.add_child(status_row)
+
+	_emby_status_dot = ColorRect.new()
+	_emby_status_dot.custom_minimum_size = Vector2(14, 14)
+	_emby_status_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_emby_status_dot.color = Color(0.55, 0.62, 0.72, 1.0)
+	status_row.add_child(_emby_status_dot)
+
+	_emby_status_label = Label.new()
+	_emby_status_label.text = _tr("emby_status_disconnected")
+	_emby_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_emby_status_label.clip_text = true
+	_emby_status_label.add_theme_font_size_override("font_size", 17)
+	_emby_status_label.add_theme_color_override("font_color", Color(0.75, 0.83, 0.94))
+	status_row.add_child(_emby_status_label)
+
+	_emby_auto_btn = Button.new()
+	_bind_tr(_emby_auto_btn, "jf_auto_connect")
+	_emby_auto_btn.toggle_mode = true
+	_emby_auto_btn.button_pressed = true
+	_emby_auto_btn.focus_mode = Control.FOCUS_NONE
+	_emby_auto_btn.custom_minimum_size = Vector2(150, 40)
+	_emby_auto_btn.add_theme_font_size_override("font_size", 17)
+	_emby_auto_btn.toggled.connect(func(on: bool):
+		if controller:
+			controller.emby_set_auto_connect(on)
+	)
+	status_row.add_child(_emby_auto_btn)
+
+	var body_stack := Control.new()
+	body_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	page.add_child(body_stack)
+
+	var body_vbox := VBoxContainer.new()
+	body_vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
+	body_vbox.add_theme_constant_override("separation", 10)
+	body_stack.add_child(body_vbox)
+
+	var hint_lbl := Label.new()
+	_bind_tr(hint_lbl, "emby_hint")
+	hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint_lbl.add_theme_font_size_override("font_size", 16)
+	hint_lbl.add_theme_color_override("font_color", Color(0.62, 0.74, 0.88))
+	body_vbox.add_child(hint_lbl)
+
+	var act_panel := PanelContainer.new()
+	act_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var act_style := StyleBoxFlat.new()
+	act_style.bg_color = Color(0.065, 0.09, 0.135, 0.95)
+	act_style.corner_radius_top_left = 10
+	act_style.corner_radius_top_right = 10
+	act_style.corner_radius_bottom_left = 10
+	act_style.corner_radius_bottom_right = 10
+	act_style.border_width_top = 1
+	act_style.border_width_bottom = 1
+	act_style.border_width_left = 1
+	act_style.border_width_right = 1
+	act_style.border_color = Color(0.24, 0.42, 0.62, 0.55)
+	act_style.content_margin_left = 14
+	act_style.content_margin_right = 14
+	act_style.content_margin_top = 10
+	act_style.content_margin_bottom = 10
+	act_panel.add_theme_stylebox_override("panel", act_style)
+	body_vbox.add_child(act_panel)
+
+	var act_vbox := VBoxContainer.new()
+	act_vbox.add_theme_constant_override("separation", 6)
+	act_panel.add_child(act_vbox)
+
+	var act_title := Label.new()
+	_bind_tr(act_title, "jf_activity_title")
+	act_title.add_theme_font_size_override("font_size", 16)
+	act_title.add_theme_color_override("font_color", Color(0.48, 0.80, 1.0))
+	act_vbox.add_child(act_title)
+
+	_emby_activity_scroll = ScrollContainer.new()
+	_emby_activity_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	act_vbox.add_child(_emby_activity_scroll)
+
+	_emby_activity_list = VBoxContainer.new()
+	_emby_activity_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_emby_activity_list.add_theme_constant_override("separation", 4)
+	_emby_activity_scroll.add_child(_emby_activity_list)
+
+	_emby_activity_empty = Label.new()
+	_bind_tr(_emby_activity_empty, "emby_waiting_cast")
+	_emby_activity_empty.add_theme_font_size_override("font_size", 16)
+	_emby_activity_empty.add_theme_color_override("font_color", Color(0.58, 0.68, 0.80))
+	_emby_activity_list.add_child(_emby_activity_empty)
+
+	# Floating soft keyboard overlay for Emby inputs
+	_emby_kb_panel = PanelContainer.new()
+	_emby_kb_panel.visible = false
+	_emby_kb_panel.anchor_left = 0.0
+	_emby_kb_panel.anchor_right = 1.0
+	_emby_kb_panel.anchor_top = 1.0
+	_emby_kb_panel.anchor_bottom = 1.0
+	_emby_kb_panel.offset_top = -340.0
+	var emby_kb_style := StyleBoxFlat.new()
+	emby_kb_style.bg_color = Color(0.07, 0.10, 0.15, 0.98)
+	emby_kb_style.corner_radius_top_left = 14
+	emby_kb_style.corner_radius_top_right = 14
+	emby_kb_style.corner_radius_bottom_left = 14
+	emby_kb_style.corner_radius_bottom_right = 14
+	emby_kb_style.border_width_top = 2
+	emby_kb_style.border_width_bottom = 2
+	emby_kb_style.border_width_left = 2
+	emby_kb_style.border_width_right = 2
+	emby_kb_style.border_color = Color(0.35, 0.72, 1.0, 0.85)
+	emby_kb_style.content_margin_left = 12
+	emby_kb_style.content_margin_right = 12
+	emby_kb_style.content_margin_top = 10
+	emby_kb_style.content_margin_bottom = 10
+	_emby_kb_panel.add_theme_stylebox_override("panel", emby_kb_style)
+	body_stack.add_child(_emby_kb_panel)
+
+	var emby_kb_vbox := VBoxContainer.new()
+	emby_kb_vbox.add_theme_constant_override("separation", 6)
+	_emby_kb_panel.add_child(emby_kb_vbox)
+
+	var emby_kb_hdr := HBoxContainer.new()
+	emby_kb_hdr.add_theme_constant_override("separation", 10)
+	emby_kb_vbox.add_child(emby_kb_hdr)
+
+	_emby_kb_title_label = Label.new()
+	_emby_kb_title_label.text = _tr("editing_fmt", [_tr("jf_server_lbl").trim_suffix(":")])
+	_emby_kb_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_emby_kb_title_label.add_theme_font_size_override("font_size", 16)
+	_emby_kb_title_label.add_theme_color_override("font_color", Color(0.55, 0.82, 1.0))
+	emby_kb_hdr.add_child(_emby_kb_title_label)
+
+	var close_emby_kb_btn := Button.new()
+	_bind_tr(close_emby_kb_btn, "close")
+	close_emby_kb_btn.focus_mode = Control.FOCUS_NONE
+	close_emby_kb_btn.custom_minimum_size = Vector2(110, 36)
+	close_emby_kb_btn.pressed.connect(_close_emby_keyboard)
+	emby_kb_hdr.add_child(close_emby_kb_btn)
+
+	var emby_presets := HBoxContainer.new()
+	emby_presets.add_theme_constant_override("separation", 8)
+	emby_kb_vbox.add_child(emby_presets)
+
+	for prefix in ["http://", "https://", "192.168.", ":8096", ".local"]:
+		var pb := Button.new()
+		pb.text = prefix
+		pb.focus_mode = Control.FOCUS_NONE
+		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pb.custom_minimum_size = Vector2(0, 40)
+		pb.pressed.connect(func():
+			if _emby_active_input:
+				_emby_active_input.grab_focus()
+				_emby_active_input.insert_text_at_caret(prefix)
+		)
+		emby_presets.add_child(pb)
+
+	var emby_rows := [
+		["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "_"],
+		["q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "/", ":"],
+		["a", "s", "d", "f", "g", "h", "j", "k", "l", ".", "@", "!"],
+		["SHIFT", "z", "x", "c", "v", "b", "n", "m", "#", "$", "⌫"]
+	]
+	for r in emby_rows:
+		var hbox := HBoxContainer.new()
+		hbox.add_theme_constant_override("separation", 6)
+		emby_kb_vbox.add_child(hbox)
+		for key_label in r:
+			var kb := Button.new()
+			kb.text = key_label
+			kb.focus_mode = Control.FOCUS_NONE
+			kb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			kb.custom_minimum_size = Vector2(0, 44)
+			if key_label == "SHIFT":
+				kb.toggle_mode = true
+				kb.toggled.connect(func(on: bool):
+					for lb in _emby_kb_letter_btns:
+						lb.text = lb.text.to_upper() if on else lb.text.to_lower()
+				)
+			elif key_label == "⌫":
+				kb.pressed.connect(func():
+					if _emby_active_input:
+						_delete_char_left_of_caret(_emby_active_input)
+				)
+			else:
+				if key_label.length() == 1 and key_label >= "a" and key_label <= "z":
+					_emby_kb_letter_btns.append(kb)
+				kb.pressed.connect(func():
+					if _emby_active_input:
+						_emby_active_input.grab_focus()
+						_emby_active_input.insert_text_at_caret(kb.text)
+				)
+			hbox.add_child(kb)
+
+	return page
+
+func _open_emby_keyboard(target: LineEdit, label_key: String) -> void:
+	_emby_active_input = target
+	_emby_kb_active_key = label_key
+	if _emby_kb_title_label:
+		_emby_kb_title_label.text = _tr("editing_fmt", [_tr(label_key).trim_suffix(":")])
+	if _emby_kb_panel:
+		_emby_kb_panel.visible = true
+
+func _close_emby_keyboard() -> void:
+	if _emby_kb_panel:
+		_emby_kb_panel.visible = false
+
+func _on_emby_state_changed(connected: bool, status_text: String) -> void:
+	_emby_connected = connected
+	_emby_has_custom_status = true
+	if _emby_status_dot:
+		_emby_status_dot.color = Color(0.32, 0.92, 0.56, 1.0) if connected else Color(0.92, 0.55, 0.35, 1.0)
+	if _emby_status_label:
+		_emby_status_label.text = status_text
+		_emby_status_label.add_theme_color_override(
+			"font_color",
+			Color(0.55, 0.95, 0.72) if connected else Color(0.95, 0.72, 0.55)
+		)
+	if _emby_connect_btn:
+		_emby_connect_btn.text = _tr("jf_disconnect") if connected else _tr("jf_connect")
+
+func _on_emby_activity(msg: String) -> void:
+	if _emby_activity_list == null:
+		return
+	if _emby_activity_empty and _emby_activity_empty.visible:
+		_emby_activity_empty.visible = false
+	var t := Time.get_time_dict_from_system()
+	var line := Label.new()
+	line.text = "[%02d:%02d:%02d]  %s" % [int(t["hour"]), int(t["minute"]), int(t["second"]), msg]
+	line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	line.add_theme_font_size_override("font_size", 16)
+	line.add_theme_color_override("font_color", Color(0.84, 0.90, 0.98))
+	_emby_activity_list.add_child(line)
+	_emby_activity_list.move_child(line, 0)
+	while _emby_activity_list.get_child_count() > 25:
+		var last := _emby_activity_list.get_child(_emby_activity_list.get_child_count() - 1)
+		if last != _emby_activity_empty:
+			_emby_activity_list.remove_child(last)
+			last.queue_free()
+		else:
+			break
+
+func _on_emby_cast_started() -> void:
+	if _webview_root and _webview_root.visible:
+		_close_webview()
+	_close_emby_keyboard()
+	_select_tab(0)
+
 func _open_url_keyboard() -> void:
 	_close_history_dropdown()
 	if _url_kb_panel:
@@ -3722,6 +4117,7 @@ func _select_tab(index: int) -> void:
 	_close_url_keyboard()
 	_close_smb_keyboard()
 	_close_jf_keyboard()
+	_close_emby_keyboard()
 	_close_subtitle_picker()
 	_close_subtitle_color_picker()
 	for i in range(_pages.size()):
@@ -3751,7 +4147,7 @@ func handle_stick_scroll(hover_pos: Vector2, hovering_ui: bool, scroll_delta_px:
 	if _sub_picker_panel and _sub_picker_panel.visible and _sub_picker_scroll:
 		target = _sub_picker_scroll
 	elif hovering_ui:
-		for sc in [_smb_file_scroll, _smb_prev_scroll, _dlna_file_scroll, _dlna_server_scroll, _jf_activity_scroll, _lib_scroll, _win_drive_scroll]:
+		for sc in [_smb_file_scroll, _smb_prev_scroll, _dlna_file_scroll, _dlna_server_scroll, _jf_activity_scroll, _emby_activity_scroll, _lib_scroll, _win_drive_scroll]:
 			if sc and sc.is_visible_in_tree() and sc.get_global_rect().has_point(hover_pos):
 				target = sc
 				break
@@ -3764,6 +4160,8 @@ func handle_stick_scroll(hover_pos: Vector2, hovering_ui: bool, scroll_delta_px:
 			target = _dlna_server_scroll
 		elif _jf_activity_scroll and _jf_activity_scroll.is_visible_in_tree():
 			target = _jf_activity_scroll
+		elif _emby_activity_scroll and _emby_activity_scroll.is_visible_in_tree():
+			target = _emby_activity_scroll
 		elif _lib_scroll and _lib_scroll.is_visible_in_tree():
 			target = _lib_scroll
 		elif _win_drive_scroll and _win_drive_scroll.is_visible_in_tree():
@@ -3841,6 +4239,8 @@ func _on_video_closed() -> void:
 	_last_state = "idle"
 	_refresh_media_badge()
 	_refresh_close_video_btn()
+	if _alpha_pack_btn:
+		_alpha_pack_btn.set_pressed_no_signal(false)
 	update_timeline(0, 0, false)
 
 func _on_state_updated(state: String, playing: bool) -> void:
@@ -3897,11 +4297,17 @@ func _on_settings_changed(proj: int, sub_mode: int, stereo: int, swap: bool) -> 
 	for i in range(_stereo_btns.size()):
 		_stereo_btns[i].set_pressed_no_signal(i == stereo)
 	_swap_btn.set_pressed_no_signal(swap)
+	if _alpha_pack_btn and controller:
+		_alpha_pack_btn.set_pressed_no_signal(controller.alpha_pack_enabled)
 
-	# Grey out and disable Flat Only (Full/Half, Size, Distance) in VR180 / VR360 modes.
+	# Grey out and disable Flat Only (Full/Half, Size) in VR180 / VR360 modes.
+	# Distance stays enabled in both Flat mode (screen distance) and Alpha-Pack mode (6DoF sphere radius).
 	var is_flat := (proj == PlayerController.ProjectionMode.FLAT)
+	var is_alpha_pack := controller != null and controller.is_alpha_pack_active()
 	var is_half := controller != null and controller.flat_half_mode
 	var row_tint := Color.WHITE if is_flat else Color(0.5, 0.54, 0.62, 0.55)
+	var dist_enabled := is_flat or is_alpha_pack
+	var dist_tint := Color.WHITE if dist_enabled else Color(0.5, 0.54, 0.62, 0.55)
 	if _flat_only_label:
 		_flat_only_label.modulate = row_tint
 	if _flat_full_btn:
@@ -3916,12 +4322,34 @@ func _on_settings_changed(proj: int, sub_mode: int, stereo: int, swap: bool) -> 
 		_size_slider.editable = is_flat
 		_size_slider.modulate = row_tint
 	if _dist_slider:
-		_dist_slider.editable = is_flat
-		_dist_slider.modulate = row_tint
+		if is_alpha_pack:
+			_dist_slider.min_value = 0.6
+			_dist_slider.max_value = 1.5
+			_dist_slider.step = 0.05
+			_dist_slider.set_value_no_signal(controller.alpha_pack_distance)
+			_update_dist_val_label(controller.alpha_pack_distance)
+		else:
+			_dist_slider.min_value = 1.6
+			_dist_slider.max_value = 7.5
+			_dist_slider.step = 0.1
+			var sd := controller.screen_distance if controller else 3.2
+			_dist_slider.set_value_no_signal(sd)
+			_update_dist_val_label(sd)
+		_dist_slider.editable = dist_enabled
+		_dist_slider.modulate = dist_tint
 	if _size_label:
 		_size_label.modulate = row_tint
 	if _dist_label:
-		_dist_label.modulate = row_tint
+		_dist_label.modulate = dist_tint
+	if _dist_val_label:
+		_dist_val_label.modulate = dist_tint
+
+func _update_dist_val_label(val: float) -> void:
+	if _dist_val_label:
+		if controller and controller.is_alpha_pack_active():
+			_dist_val_label.text = "%.2fm" % val
+		else:
+			_dist_val_label.text = "%.1fm" % val
 
 func _on_media_list_received(items: Array) -> void:
 	if _is_windows_local_browser:
@@ -4569,6 +4997,7 @@ func _open_webview() -> void:
 	_close_url_keyboard()
 	_close_smb_keyboard()
 	_close_jf_keyboard()
+	_close_emby_keyboard()
 	_close_subtitle_picker()
 	_close_subtitle_color_picker()
 	_close_web_history_dropdown()
@@ -4767,6 +5196,14 @@ func _apply_language() -> void:
 		_jf_connect_btn.text = _tr("jf_disconnect") if _jf_connected else _tr("jf_connect")
 	if not _jf_has_custom_status and _jf_status_label:
 		_jf_status_label.text = _tr("jf_status_disconnected")
+	if _emby_pass_input:
+		_emby_pass_input.placeholder_text = _tr("smb_optional")
+	if _emby_kb_title_label:
+		_emby_kb_title_label.text = _tr("editing_fmt", [_tr(_emby_kb_active_key).trim_suffix(":")])
+	if _emby_connect_btn:
+		_emby_connect_btn.text = _tr("jf_disconnect") if _emby_connected else _tr("jf_connect")
+	if not _emby_has_custom_status and _emby_status_label:
+		_emby_status_label.text = _tr("emby_status_disconnected")
 	if _dlna_scan_btn:
 		_dlna_scan_btn.text = _tr("dlna_scanning") if _dlna_scanning else _tr("dlna_scan")
 	if _dlna_servers.is_empty():

@@ -140,6 +140,7 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
     @Volatile private var stereoMode: Int = StereoSurfaceRenderer.MODE_MONO
     @Volatile private var swapEyes: Boolean = false
     @Volatile private var fisheyeMode: Boolean = false
+    @Volatile private var alphaPackMode: Boolean = false
     @Volatile private var cachedVideoWidth: Int = 0
     @Volatile private var cachedVideoHeight: Int = 0
     @Volatile private var cachedVideoCodec: String = ""
@@ -439,6 +440,7 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
         stereoRenderer.stereoMode = stereoMode
         stereoRenderer.swapEyes = swapEyes
         stereoRenderer.fisheyeMode = fisheyeMode
+        stereoRenderer.alphaPackMode = alphaPackMode
         // Never fall back rightSurface to leftSurface (that would overwrite the left eye with the right half).
         val targetRight = if (stereoMode == StereoSurfaceRenderer.MODE_MONO) null else rightSurface
         stereoRenderer.setOutputSurfaces(leftSurface, targetRight)
@@ -462,6 +464,15 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
         fisheyeMode = enabled
         runOnUiThread {
             stereoRenderer.fisheyeMode = enabled
+            attachActiveOutputSurface()
+        }
+    }
+
+    @UsedByGodot
+    fun setAlphaPackMode(enabled: Boolean) {
+        alphaPackMode = enabled
+        runOnUiThread {
+            stereoRenderer.alphaPackMode = enabled
             attachActiveOutputSurface()
         }
     }

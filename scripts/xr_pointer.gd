@@ -38,6 +38,7 @@ var _controller_model_styled: bool = false
 var _controller_unshaded_shader: Shader = null
 var _fallback_ctrl_root: Node3D = null
 var _is_windows: bool = false
+var _is_meta_headset: bool = false
 var _diag_timer: float = 0.0
 var _diag_last_summary: String = ""
 
@@ -101,10 +102,11 @@ func _ready() -> void:
 			hand_mesh_node.connect("openxr_fb_hand_tracking_mesh_unavailable", _on_fb_hand_mesh_unavailable)
 
 	_is_windows = (OS.get_name() == "Windows")
+	var model_low := OS.get_model_name().to_lower()
+	_is_meta_headset = (not _is_windows) and ("quest" in model_low or "oculus" in model_low or "meta" in model_low)
 	_create_pointer_visuals()
 	_create_hand_visuals()
-	if _is_windows:
-		_create_fallback_controller_mesh()
+	_create_fallback_controller_mesh()
 
 func _create_fallback_controller_mesh() -> void:
 	# Minimalist unshaded PCVR controller wand shown on Windows OpenXR headsets
@@ -368,9 +370,14 @@ func _is_physical_controller_active() -> bool:
 			return false
 	var grip_node := controller_mesh as XRNode3D
 
-	if _is_windows:
-		# On Windows PCVR runtimes (Pimax / SteamVR / WMR / Quest Link), accept the controller if
-		# aim, grip, or default pose has tracking data — without requiring Quest-specific grip confidence.
+	if _is_windows or not _is_meta_headset:
+		# On Windows PCVR (Pimax / SteamVR / WMR / Quest Link) and non-Meta Android headsets (Pico 4 / Ultra),
+		# accept the controller if aim, grip, or default pose has tracking data.
+		if not _is_windows:
+			var other_hand_name := "/user/hand_tracker/right" if is_left else "/user/hand_tracker/left"
+			var other_ht := XRServer.get_tracker(other_hand_name) as XRHandTracker
+			if _is_optical_hand_active(other_ht):
+				return false
 		if _controller.get_is_active() and _controller.get_has_tracking_data():
 			return true
 		if grip_node != null and grip_node.get_is_active() and grip_node.get_has_tracking_data():
@@ -522,7 +529,7 @@ func _process(delta: float) -> void:
 		active = true
 		var aim_xf := _controller.global_transform
 		var grip_node := controller_mesh as XRNode3D
-		if _is_windows:
+		if _is_windows or not _is_meta_headset:
 			if not (_controller.get_is_active() and _controller.get_has_tracking_data()):
 				if grip_node != null and grip_node.get_is_active() and grip_node.get_has_tracking_data():
 					aim_xf = grip_node.global_transform
@@ -531,21 +538,22 @@ func _process(delta: float) -> void:
 					var best_aim := _get_tracker_best_pose_world(pt, [&"aim", &"default", &"grip"])
 					if bool(best_aim["valid"]):
 						aim_xf = best_aim["xform"]
-			# Track controller motion & analog input so Windows can auto-hide idle controllers during playback.
-			var cur_pos := aim_xf.origin
-			var cur_quat := aim_xf.basis.get_rotation_quaternion().normalized()
-			if not _idle_ref_valid:
-				_idle_ref_valid = true
-				_idle_ref_pos = cur_pos
-				_idle_ref_quat = cur_quat
-			elif cur_pos.distance_to(_idle_ref_pos) > CTRL_IDLE_MOVE_POS_THRESH or cur_quat.angle_to(_idle_ref_quat) > CTRL_IDLE_MOVE_ANGLE_THRESH:
-				_idle_ref_pos = cur_pos
-				_idle_ref_quat = cur_quat
-				_ctrl_activity_flag = true
-			if _controller.get_float("trigger") > CTRL_IDLE_ANALOG_THRESH or _controller.get_float("grip") > CTRL_IDLE_ANALOG_THRESH or _controller.get_vector2("primary").length() > CTRL_IDLE_ANALOG_THRESH:
-				_ctrl_activity_flag = true
+			if _is_windows:
+				# Track controller motion & analog input so Windows can auto-hide idle controllers during playback.
+				var cur_pos := aim_xf.origin
+				var cur_quat := aim_xf.basis.get_rotation_quaternion().normalized()
+				if not _idle_ref_valid:
+					_idle_ref_valid = true
+					_idle_ref_pos = cur_pos
+					_idle_ref_quat = cur_quat
+				elif cur_pos.distance_to(_idle_ref_pos) > CTRL_IDLE_MOVE_POS_THRESH or cur_quat.angle_to(_idle_ref_quat) > CTRL_IDLE_MOVE_ANGLE_THRESH:
+					_idle_ref_pos = cur_pos
+					_idle_ref_quat = cur_quat
+					_ctrl_activity_flag = true
+				if _controller.get_float("trigger") > CTRL_IDLE_ANALOG_THRESH or _controller.get_float("grip") > CTRL_IDLE_ANALOG_THRESH or _controller.get_vector2("primary").length() > CTRL_IDLE_ANALOG_THRESH:
+					_ctrl_activity_flag = true
 			if _fallback_ctrl_root:
-				_fallback_ctrl_root.visible = (not _controller_model_styled) and (not hide_controller_visuals)
+				_fallback_ctrl_root.visible = (not _controller_model_styled) and (not (_is_windows and hide_controller_visuals))
 				if grip_node != null and grip_node.get_is_active() and grip_node.get_has_tracking_data() and grip_node.position.length_squared() >= 0.0001:
 					_fallback_ctrl_root.global_transform = grip_node.global_transform
 				else:

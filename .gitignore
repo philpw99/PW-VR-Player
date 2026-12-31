@@ -14,3 +14,10 @@
 *.tmp
 docs/**/*.import
 /addons/pw_win_player/bin/libmpv-2.dll
+
+# Signing credentials and keystores (never commit)
+export_credentials.cfg
+*.keystore
+*.jks
+*.p12
+*.pem
