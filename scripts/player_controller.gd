@@ -9,6 +9,7 @@ enum FlatSubMode { FLAT = 0, CURVE = 1 }
 enum VR180SubMode { EQUIRECT = 0, FISHEYE = 1 }
 enum StereoMode { MONO = 0, SBS = 1, TB = 2 }
 enum MediaSource { NONE = 0, LOCAL = 1, SMB = 2, STREAM = 3, DLNA = 4 }
+enum PinPadMode { NONE = 0, SET_AND_ENTER_KIOSK = 1, UNLOCK_KIOSK = 2, SET_NEW_ONLY = 3, CHANGE_VERIFY_OLD = 4, CHANGE_ENTER_NEW = 5, CONFIRM_AND_ENTER_KIOSK = 6, CONFIRM_NEW_ONLY = 7 }
 
 signal video_info_updated(title: String, width: int, height: int)
 signal codec_info_updated(video_codec: String, audio_codec: String)
@@ -31,6 +32,11 @@ signal webview_curved_changed(is_curved: bool)
 signal ui_panel_size_changed(new_size: Vector2)
 signal ui_panel_curve_changed(curve_radius: float)
 signal environment_changed(passthrough_enabled: bool)
+signal hand_tracking_changed(enabled: bool)
+signal adjustment_state_changed(is_open: bool)
+signal kiosk_mode_changed(active: bool)
+signal pin_pad_state_changed(is_open: bool, mode: int)
+signal last_played_changed(media_key: String)
 signal settings_changed(projection: int, sub_mode: int, stereo: int, swap_eyes: bool)
 signal player_controls_synced
 signal language_changed(lang: String)
@@ -47,6 +53,8 @@ signal dlna_browse_received(result: Dictionary)
 @export var xr_camera: XRCamera3D
 @export var dark_dome: MeshInstance3D
 @export var ui_anchor: Node3D
+@export var adjustment_anchor: Node3D
+@export var pin_pad_anchor: Node3D
 @export var video_stage: Node3D
 @export var vr_ui: Node
 
@@ -101,6 +109,11 @@ var _desired_passthrough: bool = true
 var screen_scale: float = 1.0
 var screen_distance: float = 3.2
 var alpha_pack_distance: float = 0.8
+var video_brightness: float = 0.0
+var video_hue: float = 0.0
+var video_saturation: float = 1.0
+var video_horiz_offset: float = 0.0
+var video_zoom: float = 1.0
 var looping_enabled: bool = false
 var playback_speed: float = 1.0
 var current_title: String = "No video loaded"
@@ -111,6 +124,7 @@ var audio_codec: String = ""
 var is_playing: bool = false
 var playback_state: String = "idle"
 var _has_video_loaded: bool = false
+var _last_xr_aa_mult: float = -1.0
 var _poll_timer: float = 0.0
 
 const OVERALL_AA_MULTIPLIER := 1.5
@@ -139,6 +153,18 @@ const WinMediaBridgeScript := preload("res://scripts/win_media_bridge.gd")
 
 var language: String = "en"
 var show_images: bool = true
+var hand_tracking_enabled: bool = false
+var kiosk_mode_active: bool = false
+var kiosk_pin: String = ""
+var _pin_pad_mode: int = PinPadMode.NONE
+var _pending_new_pin: String = ""
+
+# Remember ONLY the last played video's position for resume on replay.
+var _active_media_key: String = ""
+var _last_video_key: String = ""
+var _last_video_pos_ms: int = 0
+var _pending_resume_seek_ms: int = 0
+var _resume_save_timer: float = 0.0
 
 var _drag_owner: Node = null
 var _drag_is_webview: bool = false
@@ -345,7 +371,12 @@ func _load_view_settings() -> void:
 	_webview_curved = bool(cfg.get_value("webview", "curved", false))
 	language = I18nScript.normalize_lang(str(cfg.get_value("ui", "language", "en")))
 	show_images = bool(cfg.get_value("ui", "show_images", true))
+	hand_tracking_enabled = bool(cfg.get_value("ui", "hand_tracking_enabled", false))
 	ui_vertical_pitch = clampf(float(cfg.get_value("ui", "vertical_pitch", ui_vertical_pitch)), deg_to_rad(-75.0), deg_to_rad(75.0))
+	var saved_pin := str(cfg.get_value("kiosk", "pin", "")).strip_edges()
+	kiosk_pin = saved_pin if _is_valid_pin(saved_pin) else ""
+	_last_video_key = str(cfg.get_value("resume", "media_key", "")).strip_edges()
+	_last_video_pos_ms = maxi(0, int(cfg.get_value("resume", "position_ms", 0)))
 
 func _save_view_settings() -> void:
 	var cfg := ConfigFile.new()
@@ -364,14 +395,101 @@ func _save_view_settings() -> void:
 	cfg.set_value("webview", "curved", _webview_curved)
 	cfg.set_value("ui", "language", language)
 	cfg.set_value("ui", "show_images", show_images)
+	cfg.set_value("ui", "hand_tracking_enabled", hand_tracking_enabled)
 	cfg.set_value("ui", "vertical_pitch", ui_vertical_pitch)
+	cfg.set_value("kiosk", "pin", kiosk_pin)
+	cfg.set_value("resume", "media_key", _last_video_key)
+	cfg.set_value("resume", "position_ms", _last_video_pos_ms)
 	cfg.save(PLAYER_SETTINGS_PATH)
+
+func _is_valid_pin(code: String) -> bool:
+	if code.length() != 4:
+		return false
+	for i in range(4):
+		var ch := code.unicode_at(i)
+		if ch < 48 or ch > 57:
+			return false
+	return true
+
+func has_kiosk_pin() -> bool:
+	return _is_valid_pin(kiosk_pin)
+
+func is_pin_pad_open() -> bool:
+	return pin_pad_anchor != null and pin_pad_anchor.visible
+
+func get_pin_pad_mode() -> int:
+	return _pin_pad_mode
+
+func get_last_video_resume_info() -> Dictionary:
+	return { "media_key": _last_video_key, "position_ms": _last_video_pos_ms }
+
+func get_last_played_media_key() -> String:
+	return _last_video_key
+
+func _prepare_video_resume(media_key: String) -> void:
+	var norm_key := media_key.strip_edges()
+	_active_media_key = norm_key
+	_resume_save_timer = 0.0
+	if norm_key.is_empty():
+		_pending_resume_seek_ms = 0
+		return
+	var prev_key := _last_video_key
+	if norm_key == _last_video_key and _last_video_pos_ms >= 2000:
+		_pending_resume_seek_ms = _last_video_pos_ms
+	else:
+		_pending_resume_seek_ms = 0
+		_last_video_key = norm_key
+		_last_video_pos_ms = 0
+		_save_view_settings()
+	if _last_video_key != prev_key:
+		last_played_changed.emit(_last_video_key)
+
+func _record_current_video_position(persist: bool = true) -> void:
+	if not _has_video_loaded or _viewing_image or _active_media_key.is_empty():
+		return
+	if _pending_resume_seek_ms > 0:
+		return
+	var pos_ms := _get_active_position_ms()
+	var dur_ms := _get_active_duration_ms()
+	if pos_ms <= 0:
+		return
+	var save_ms := pos_ms
+	if dur_ms > 5000 and pos_ms >= dur_ms - 3000:
+		save_ms = 0
+	var changed := (_last_video_key != _active_media_key) or (absi(_last_video_pos_ms - save_ms) >= 500)
+	_last_video_key = _active_media_key
+	_last_video_pos_ms = save_ms
+	if persist and changed:
+		_save_view_settings()
+
+func _try_apply_pending_resume_seek() -> void:
+	if _pending_resume_seek_ms <= 0 or not _has_video_loaded or _viewing_image:
+		return
+	var target_ms := _pending_resume_seek_ms
+	_pending_resume_seek_ms = 0
+	if not _jf_item_id.is_empty() and _jf_pending_seek_ms > 0:
+		return
+	var dur_ms := _get_active_duration_ms()
+	if dur_ms > 5000 and target_ms >= dur_ms - 3000:
+		return
+	seek_to_ms(target_ms)
 
 func set_show_images(enabled: bool) -> void:
 	if show_images == enabled:
 		return
 	show_images = enabled
 	_save_view_settings()
+
+func set_hand_tracking_enabled(enabled: bool) -> void:
+	if OS.get_name() == "Windows":
+		hand_tracking_enabled = false
+		return
+	if hand_tracking_enabled == enabled:
+		hand_tracking_changed.emit(hand_tracking_enabled)
+		return
+	hand_tracking_enabled = enabled
+	_save_view_settings()
+	hand_tracking_changed.emit(hand_tracking_enabled)
 
 func set_language(lang: String) -> void:
 	var norm := I18nScript.normalize_lang(lang)
@@ -418,45 +536,61 @@ func _init_openxr() -> void:
 		_xr_interface.session_begun.connect(_on_xr_session_begun)
 	else:
 		print("OpenXR not active (desktop preview mode)")
-		status_message.emit("Desktop preview (deploy APK to Meta Quest 3 for XR & ExoPlayer)")
 
 func _on_xr_session_begun() -> void:
 	_surfaces_bound = false
 	_webview_surface_bound = false
+	_last_xr_aa_mult = -1.0
 	_bind_active_surfaces(true)
 	if _webview_open:
 		_bind_webview_surface(true)
 	_apply_environment(_desired_passthrough)
 	_apply_overall_aa()
 
+func _should_disable_android_aa() -> bool:
+	if OS.get_name() != "Android":
+		return false
+	return _has_video_loaded and is_playing and (not _viewing_image)
+
 func _apply_overall_aa() -> void:
 	var is_android := (OS.get_name() == "Android")
+	var disable_aa := _should_disable_android_aa()
 	var vp := _get_xr_viewport()
 	if vp:
-		if is_android:
+		if disable_aa:
 			vp.msaa_3d = Viewport.MSAA_DISABLED
 			vp.msaa_2d = Viewport.MSAA_DISABLED
-			vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 		else:
 			vp.msaa_3d = Viewport.MSAA_2X
 			vp.msaa_2d = Viewport.MSAA_2X
-			vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+		# Never enable FXAA in VR — it smears UI text and causes severe blur on Quest 3.
+		vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 		vp.anisotropic_filtering_level = Viewport.ANISOTROPY_4X
 		vp.texture_mipmap_bias = -0.35
 
-	var aa_mult := 1.0 if (OS.get_name() == "Windows" or is_android) else OVERALL_AA_MULTIPLIER
+	# Keep OpenXR swapchain multiplier fixed at 1.5x and scaling_3d_scale strictly at 1.0
+	# (changing render_target_size_multiplier mid-session blurs Quest 3 foveation/UI on pause,
+	# and changing scaling_3d_scale != 1.0 on OpenXR zooms the stereo projection so UI jumps near face).
+	var swapchain_mult := OVERALL_AA_MULTIPLIER if is_android else 1.0
 	if _xr_interface and _xr_interface.is_initialized():
-		_xr_interface.render_target_size_multiplier = aa_mult
+		if _last_xr_aa_mult < 0.0:
+			_last_xr_aa_mult = swapchain_mult
+			_xr_interface.render_target_size_multiplier = swapchain_mult
 		if vp:
 			vp.scaling_3d_scale = 1.0
 	elif vp:
-		vp.scaling_3d_scale = aa_mult
+		vp.scaling_3d_scale = 1.0 if (OS.get_name() == "Windows" or disable_aa) else OVERALL_AA_MULTIPLIER
 
 	if ui_anchor:
 		var ui_vp := ui_anchor.get_node_or_null("UISubViewport") as SubViewport
 		if ui_vp:
-			ui_vp.msaa_2d = Viewport.MSAA_DISABLED if is_android else Viewport.MSAA_2X
+			ui_vp.msaa_2d = Viewport.MSAA_2X
 			ui_vp.anisotropic_filtering_level = Viewport.ANISOTROPY_4X
+	if adjustment_anchor:
+		var adj_vp := adjustment_anchor.get_node_or_null("AdjustmentSubViewport") as SubViewport
+		if adj_vp:
+			adj_vp.msaa_2d = Viewport.MSAA_2X
+			adj_vp.anisotropic_filtering_level = Viewport.ANISOTROPY_4X
 
 	for layer in [quad_left, quad_right, cyl_left, cyl_right, eq_left, eq_right, webview_quad, webview_cylinder]:
 		if layer:
@@ -490,7 +624,6 @@ func _init_exo_plugin() -> void:
 		_exo_plugin.connect("dlna_locations_ready", _on_android_dlna_locations_ready)
 		_exo_plugin.connect("permission_result", _on_permission_result)
 		print("PWExoPlayer native Android plugin ready")
-		status_message.emit("Hardware ExoPlayer ready — pick a local video or enter a stream URL")
 		if _exo_plugin.hasStoragePermission():
 			_exo_plugin.listLocalDirectory("")
 	else:
@@ -514,7 +647,6 @@ func _init_win_player() -> void:
 				if layer:
 					layer.visible = false
 			print("PWWinPlayer native Windows libmpv backend ready")
-			status_message.emit("Windows OpenXR + libmpv ready — pick a local, SMB, stream, or Jellyfin video")
 
 func _get_active_position_ms() -> int:
 	if _exo_plugin != null:
@@ -601,7 +733,12 @@ func _win_run_bg(task: Callable) -> void:
 	var new_tid := WorkerThreadPool.add_task(task)
 	_win_bg_tasks.append(new_tid)
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_record_current_video_position(true)
+
 func _exit_tree() -> void:
+	_record_current_video_position(true)
 	_win_cancel_flag[0] = true
 	for tid in _win_bg_tasks:
 		WorkerThreadPool.wait_for_task_completion(tid)
@@ -677,6 +814,11 @@ func _process(delta: float) -> void:
 			if vr_ui and vr_ui.has_method("update_timeline"):
 				vr_ui.update_timeline(pos_ms, dur_ms, playing)
 			timeline_updated.emit(pos_ms, dur_ms, playing)
+		if _has_video_loaded and is_playing and not _viewing_image and _pending_resume_seek_ms == 0:
+			_resume_save_timer += delta
+			if _resume_save_timer >= 3.0:
+				_resume_save_timer = 0.0
+				_record_current_video_position(true)
 
 	if not _jf_item_id.is_empty() and _active_cast_client != null:
 		_jf_last_pos_ms = _get_active_position_ms()
@@ -867,6 +1009,7 @@ func _apply_screen_transform() -> void:
 			cyl_angle,
 			aspect
 		)
+	_apply_video_adjustments()
 
 func _bind_active_surfaces(force: bool) -> void:
 	if _exo_plugin == null or _exo_java_class == null:
@@ -1028,6 +1171,7 @@ func load_video(path_or_url: String, display_name: String = "") -> void:
 			_load_image_from_path_async(req_id, path_or_url)
 		return
 	_cancel_active_image_mode()
+	_prepare_video_resume("url:" + path_or_url.strip_edges())
 	_apply_projection_visibility()
 	video_info_updated.emit(current_title, video_width, video_height)
 	status_message.emit("Loading: " + current_title)
@@ -1068,6 +1212,7 @@ func load_local_video(uri_or_path: String, display_name: String = "", file_path:
 			_load_image_from_path_async(req_id, target_path)
 		return
 	_cancel_active_image_mode()
+	_prepare_video_resume("local:" + target_path)
 	_apply_projection_visibility()
 	video_info_updated.emit(current_title, video_width, video_height)
 	status_message.emit("Loading local video: " + current_title)
@@ -1209,6 +1354,9 @@ func set_swap_eyes(swap: bool) -> void:
 	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
 
 func close_video() -> void:
+	_record_current_video_position(true)
+	_active_media_key = ""
+	_pending_resume_seek_ms = 0
 	_cancel_ui_auto_hide()
 	_cancel_active_image_mode()
 	_stop_jellyfin_session()
@@ -1246,7 +1394,8 @@ func close_video() -> void:
 	_surfaces_bound = false
 	_desired_passthrough = true
 	_apply_environment(true)
-	if OS.get_name() == "Windows" and ui_anchor != null and not ui_anchor.visible:
+	_apply_overall_aa()
+	if OS.get_name() == "Windows" and (not kiosk_mode_active) and ui_anchor != null and not ui_anchor.visible:
 		show_ui()
 	video_closed.emit()
 	status_message.emit(_tr("status_video_closed"))
@@ -1267,6 +1416,48 @@ func set_alpha_pack_distance(val: float) -> void:
 	_apply_screen_transform()
 	player_controls_synced.emit()
 
+func _apply_video_adjustments() -> void:
+	if _exo_plugin:
+		_exo_plugin.setVideoAdjustments(video_brightness, video_hue, video_saturation, video_horiz_offset, video_zoom)
+	if _win_stage != null:
+		_win_stage.set_video_adjustments(video_brightness, video_hue, video_saturation, video_horiz_offset, video_zoom)
+	if _image_stage != null:
+		_image_stage.set_video_adjustments(video_brightness, video_hue, video_saturation, video_horiz_offset, video_zoom)
+
+func set_video_brightness(val: float) -> void:
+	video_brightness = clampf(val, -0.5, 0.5)
+	_apply_video_adjustments()
+	player_controls_synced.emit()
+
+func set_video_hue(val: float) -> void:
+	video_hue = clampf(val, -180.0, 180.0)
+	_apply_video_adjustments()
+	player_controls_synced.emit()
+
+func set_video_saturation(val: float) -> void:
+	video_saturation = clampf(val, 0.0, 2.0)
+	_apply_video_adjustments()
+	player_controls_synced.emit()
+
+func set_video_horiz_offset(val: float) -> void:
+	video_horiz_offset = clampf(val, -0.10, 0.10)
+	_apply_video_adjustments()
+	player_controls_synced.emit()
+
+func set_video_zoom(val: float) -> void:
+	video_zoom = clampf(val, 0.5, 2.0)
+	_apply_video_adjustments()
+	player_controls_synced.emit()
+
+func reset_video_adjustments() -> void:
+	video_brightness = 0.0
+	video_hue = 0.0
+	video_saturation = 1.0
+	video_horiz_offset = 0.0
+	video_zoom = 1.0
+	_apply_video_adjustments()
+	player_controls_synced.emit()
+
 func toggle_play_pause() -> void:
 	if _viewing_image:
 		return
@@ -1278,20 +1469,30 @@ func toggle_play_pause() -> void:
 func seek_relative(delta_ms: int) -> void:
 	if _viewing_image:
 		return
+	var target := 0
 	if _exo_plugin:
-		var target := maxi(0, _exo_plugin.getPositionMs() + delta_ms)
+		target = maxi(0, _exo_plugin.getPositionMs() + delta_ms)
 		_exo_plugin.seekTo(target)
 	elif _win_player:
-		var target := maxi(0, int(_win_player.call("get_position_ms")) + delta_ms)
+		target = maxi(0, int(_win_player.call("get_position_ms")) + delta_ms)
 		_win_player.call("seek_to", target)
+	if _has_video_loaded and not _active_media_key.is_empty():
+		_last_video_key = _active_media_key
+		_last_video_pos_ms = target
+		_save_view_settings()
 
 func seek_to_ms(pos_ms: int) -> void:
 	if _viewing_image:
 		return
+	var target := maxi(0, pos_ms)
 	if _exo_plugin:
-		_exo_plugin.seekTo(maxi(0, pos_ms))
+		_exo_plugin.seekTo(target)
 	elif _win_player:
-		_win_player.call("seek_to", maxi(0, pos_ms))
+		_win_player.call("seek_to", target)
+	if _has_video_loaded and not _active_media_key.is_empty() and _pending_resume_seek_ms == 0:
+		_last_video_key = _active_media_key
+		_last_video_pos_ms = target
+		_save_view_settings()
 
 func set_volume(vol: float) -> void:
 	if _exo_plugin:
@@ -1502,6 +1703,10 @@ func center_ui() -> void:
 	_save_view_settings()
 	if ui_anchor:
 		_apply_ui_position_at_pitch(yaw)
+	if adjustment_anchor and adjustment_anchor.visible:
+		_apply_adjustment_position_at_pitch(yaw)
+	if pin_pad_anchor and pin_pad_anchor.visible:
+		_apply_pin_pad_position_at_pitch(yaw)
 	if video_stage and _has_video_loaded:
 		recenter_video()
 	else:
@@ -1529,7 +1734,7 @@ func notify_user_button_or_pinch() -> void:
 
 func hide_ui() -> void:
 	_cancel_ui_auto_hide()
-	if OS.get_name() == "Windows" and not _has_video_loaded:
+	if OS.get_name() == "Windows" and (not _has_video_loaded) and (not kiosk_mode_active):
 		if ui_anchor:
 			ui_anchor.visible = true
 		return
@@ -1537,17 +1742,28 @@ func hide_ui() -> void:
 		ui_anchor.visible = false
 		if _webview_open and _exo_plugin:
 			_exo_plugin.webViewSetVisible(false)
+	_apply_overall_aa()
 
 func show_ui() -> void:
 	_cancel_ui_auto_hide()
+	if kiosk_mode_active:
+		open_pin_pad(PinPadMode.UNLOCK_KIOSK)
+		return
 	if ui_anchor:
 		ui_anchor.visible = true
 		_place_ui_in_front_of_head()
 		if _webview_open and _exo_plugin:
 			_exo_plugin.webViewSetVisible(true)
+	_apply_overall_aa()
 
 func toggle_ui() -> void:
 	_cancel_ui_auto_hide()
+	if kiosk_mode_active:
+		if is_pin_pad_open():
+			close_pin_pad()
+		else:
+			open_pin_pad(PinPadMode.UNLOCK_KIOSK)
+		return
 	if OS.get_name() == "Windows" and not _has_video_loaded:
 		show_ui()
 		return
@@ -1558,6 +1774,7 @@ func toggle_ui() -> void:
 			_place_ui_in_front_of_head()
 		if _webview_open and _exo_plugin:
 			_exo_plugin.webViewSetVisible(will_show)
+	_apply_overall_aa()
 
 func _apply_ui_position_at_pitch(yaw: float) -> void:
 	if xr_camera == null or ui_anchor == null:
@@ -1578,6 +1795,210 @@ func _place_ui_in_front_of_head() -> void:
 		cam_fwd = Vector3.FORWARD
 	var yaw := atan2(-cam_fwd.x, -cam_fwd.z)
 	_apply_ui_position_at_pitch(yaw)
+
+func _apply_adjustment_position_at_pitch(base_yaw: float) -> void:
+	if xr_camera == null or adjustment_anchor == null:
+		return
+	var head_pos := xr_camera.global_position
+	# Position cleanly to the right of the main UI / current view (negative yaw = +X right).
+	var right_yaw := base_yaw - deg_to_rad(50.5)
+	var flat_dir := Vector3(-sin(right_yaw), 0.0, -cos(right_yaw))
+	var dist := clampf(_wv_drag_dist, 0.95, 4.0) * 0.97
+	var arc_dir := flat_dir * cos(ui_vertical_pitch) + Vector3.UP * sin(ui_vertical_pitch)
+	adjustment_anchor.global_position = head_pos + arc_dir * dist
+	adjustment_anchor.look_at(head_pos, Vector3.UP, true)
+
+func _place_adjustment_on_right() -> void:
+	if xr_camera == null or adjustment_anchor == null:
+		return
+	var head_pos := xr_camera.global_position
+	var ref_dir := Vector3.ZERO
+	if ui_anchor != null and ui_anchor.visible:
+		ref_dir = ui_anchor.global_position - head_pos
+		ref_dir.y = 0.0
+	if ref_dir.length_squared() < 0.001:
+		ref_dir = -xr_camera.global_transform.basis.z
+		ref_dir.y = 0.0
+	if ref_dir.length_squared() < 0.001:
+		ref_dir = Vector3.FORWARD
+	var base_yaw := atan2(-ref_dir.x, -ref_dir.z)
+	_apply_adjustment_position_at_pitch(base_yaw)
+
+func set_adjustment_open(open: bool) -> void:
+	if adjustment_anchor == null:
+		return
+	var changed := adjustment_anchor.visible != open
+	adjustment_anchor.visible = open
+	if open:
+		_place_adjustment_on_right()
+	if changed:
+		adjustment_state_changed.emit(open)
+
+func is_adjustment_open() -> bool:
+	return adjustment_anchor != null and adjustment_anchor.visible
+
+func _apply_pin_pad_position_at_pitch(base_yaw: float) -> void:
+	if xr_camera == null or pin_pad_anchor == null:
+		return
+	var head_pos := xr_camera.global_position
+	var flat_fwd := Vector3(-sin(base_yaw), 0.0, -cos(base_yaw))
+	var base_dist := clampf(_wv_drag_dist, 0.85, 4.0)
+	# Sit slightly in front of UIAnchor when main UI is open so raycasts hit the PIN pad first.
+	var dist := maxf(0.75, base_dist - 0.16)
+	var arc_dir := flat_fwd * cos(ui_vertical_pitch) + Vector3.UP * sin(ui_vertical_pitch)
+	pin_pad_anchor.global_position = head_pos + arc_dir * dist
+	pin_pad_anchor.look_at(head_pos, Vector3.UP, true)
+
+func _place_pin_pad_in_front() -> void:
+	if xr_camera == null or pin_pad_anchor == null:
+		return
+	var head_pos := xr_camera.global_position
+	var ref_dir := Vector3.ZERO
+	if ui_anchor != null and ui_anchor.visible:
+		ref_dir = ui_anchor.global_position - head_pos
+		ref_dir.y = 0.0
+	if ref_dir.length_squared() < 0.001:
+		ref_dir = -xr_camera.global_transform.basis.z
+		ref_dir.y = 0.0
+	if ref_dir.length_squared() < 0.001:
+		ref_dir = Vector3.FORWARD
+	var yaw := atan2(-ref_dir.x, -ref_dir.z)
+	_apply_pin_pad_position_at_pitch(yaw)
+
+func open_pin_pad(mode: int) -> void:
+	if pin_pad_anchor == null:
+		return
+	_pin_pad_mode = mode
+	_pending_new_pin = ""
+	pin_pad_anchor.visible = true
+	_place_pin_pad_in_front()
+	pin_pad_state_changed.emit(true, mode)
+
+func close_pin_pad() -> void:
+	_pin_pad_mode = PinPadMode.NONE
+	_pending_new_pin = ""
+	if pin_pad_anchor != null:
+		pin_pad_anchor.visible = false
+	pin_pad_state_changed.emit(false, PinPadMode.NONE)
+
+func _enter_kiosk_mode() -> void:
+	kiosk_mode_active = true
+	if _webview_open:
+		set_webview_open(false)
+	set_adjustment_open(false)
+	close_pin_pad()
+	hide_ui()
+	kiosk_mode_changed.emit(true)
+	status_message.emit(_tr("status_kiosk_enabled"))
+
+func request_enter_kiosk() -> void:
+	if has_kiosk_pin():
+		_enter_kiosk_mode()
+	else:
+		open_pin_pad(PinPadMode.SET_AND_ENTER_KIOSK)
+
+func request_change_pin() -> void:
+	if has_kiosk_pin():
+		open_pin_pad(PinPadMode.CHANGE_VERIFY_OLD)
+	else:
+		open_pin_pad(PinPadMode.SET_NEW_ONLY)
+
+func submit_pin_code(code: String) -> Dictionary:
+	if not _is_valid_pin(code):
+		return { "ok": false, "next_mode": _pin_pad_mode, "error_key": "pin_wrong" }
+	match _pin_pad_mode:
+		PinPadMode.SET_AND_ENTER_KIOSK:
+			_pending_new_pin = code
+			_pin_pad_mode = PinPadMode.CONFIRM_AND_ENTER_KIOSK
+			pin_pad_state_changed.emit(true, PinPadMode.CONFIRM_AND_ENTER_KIOSK)
+			return { "ok": true, "next_mode": PinPadMode.CONFIRM_AND_ENTER_KIOSK, "info_key": "pin_reenter", "error_key": "" }
+		PinPadMode.CONFIRM_AND_ENTER_KIOSK:
+			if code == _pending_new_pin:
+				kiosk_pin = code
+				_pending_new_pin = ""
+				_save_view_settings()
+				_enter_kiosk_mode()
+				return { "ok": true, "next_mode": PinPadMode.NONE, "info_key": "", "error_key": "" }
+			_pending_new_pin = ""
+			_pin_pad_mode = PinPadMode.SET_AND_ENTER_KIOSK
+			pin_pad_state_changed.emit(true, PinPadMode.SET_AND_ENTER_KIOSK)
+			return { "ok": false, "next_mode": PinPadMode.SET_AND_ENTER_KIOSK, "error_key": "pin_mismatch" }
+		PinPadMode.UNLOCK_KIOSK:
+			if code == kiosk_pin:
+				kiosk_mode_active = false
+				kiosk_mode_changed.emit(false)
+				close_pin_pad()
+				show_ui()
+				status_message.emit(_tr("status_kiosk_unlocked"))
+				return { "ok": true, "next_mode": PinPadMode.NONE, "info_key": "", "error_key": "" }
+			return { "ok": false, "next_mode": PinPadMode.UNLOCK_KIOSK, "error_key": "pin_wrong" }
+		PinPadMode.SET_NEW_ONLY, PinPadMode.CHANGE_ENTER_NEW:
+			_pending_new_pin = code
+			_pin_pad_mode = PinPadMode.CONFIRM_NEW_ONLY
+			pin_pad_state_changed.emit(true, PinPadMode.CONFIRM_NEW_ONLY)
+			return { "ok": true, "next_mode": PinPadMode.CONFIRM_NEW_ONLY, "info_key": "pin_reenter", "error_key": "" }
+		PinPadMode.CONFIRM_NEW_ONLY:
+			if code == _pending_new_pin:
+				kiosk_pin = code
+				_pending_new_pin = ""
+				_save_view_settings()
+				close_pin_pad()
+				status_message.emit(_tr("status_pin_updated"))
+				return { "ok": true, "next_mode": PinPadMode.NONE, "info_key": "", "error_key": "" }
+			_pending_new_pin = ""
+			var retry_mode := PinPadMode.CHANGE_ENTER_NEW if has_kiosk_pin() else PinPadMode.SET_NEW_ONLY
+			_pin_pad_mode = retry_mode
+			pin_pad_state_changed.emit(true, retry_mode)
+			return { "ok": false, "next_mode": retry_mode, "error_key": "pin_mismatch" }
+		PinPadMode.CHANGE_VERIFY_OLD:
+			if code == kiosk_pin:
+				_pin_pad_mode = PinPadMode.CHANGE_ENTER_NEW
+				pin_pad_state_changed.emit(true, PinPadMode.CHANGE_ENTER_NEW)
+				return { "ok": true, "next_mode": PinPadMode.CHANGE_ENTER_NEW, "info_key": "pin_old_ok", "error_key": "" }
+			return { "ok": false, "next_mode": PinPadMode.CHANGE_VERIFY_OLD, "error_key": "pin_wrong" }
+	return { "ok": false, "next_mode": _pin_pad_mode, "error_key": "pin_wrong" }
+
+func handle_ui_title_drag(pointer: Node, dragging: bool, _origin: Vector3, forward: Vector3) -> void:
+	if xr_camera == null or ui_anchor == null:
+		return
+	if not dragging:
+		if _drag_owner == pointer and _drag_is_webview:
+			_drag_owner = null
+			_drag_is_webview = false
+			_save_view_settings()
+		return
+	if not ui_anchor.visible:
+		return
+	var dir := forward.normalized()
+	if dir.length_squared() < 0.001:
+		return
+	if _drag_owner == null:
+		_drag_owner = pointer
+		_drag_is_webview = true
+		_drag_start_dir = dir
+		var head_pos := xr_camera.global_position
+		var rel := ui_anchor.global_position - head_pos
+		_wv_drag_dist = clampf(rel.length(), 0.75, 4.0)
+		var horiz := Vector3(rel.x, 0.0, rel.z)
+		if horiz.length_squared() < 0.001:
+			horiz = -xr_camera.global_transform.basis.z
+			horiz.y = 0.0
+		if horiz.length_squared() < 0.001:
+			horiz = Vector3.FORWARD
+		_wv_drag_horiz_dir = horiz.normalized()
+		_wv_drag_start_pitch = asin(clampf(rel.normalized().y, -0.98, 0.98)) if rel.length_squared() > 0.0001 else 0.0
+		return
+	if _drag_owner != pointer or not _drag_is_webview:
+		return
+	var start_pitch := asin(clampf(_drag_start_dir.y, -0.99, 0.99))
+	var cur_pitch := asin(clampf(dir.y, -0.99, 0.99))
+	var d_pitch := cur_pitch - start_pitch
+	var head_pos := xr_camera.global_position
+	var new_pitch := clampf(_wv_drag_start_pitch + d_pitch, deg_to_rad(-75.0), deg_to_rad(75.0))
+	ui_vertical_pitch = new_pitch
+	var arc_dir := _wv_drag_horiz_dir * cos(new_pitch) + Vector3.UP * sin(new_pitch)
+	ui_anchor.global_position = head_pos + arc_dir * _wv_drag_dist
+	ui_anchor.look_at(head_pos, Vector3.UP, true)
 
 func handle_surface_drag(pointer: Node, dragging: bool, _origin: Vector3, forward: Vector3) -> void:
 	if xr_camera == null:
@@ -1740,6 +2161,7 @@ func dlna_play(
 		return
 
 	_cancel_active_image_mode()
+	_prepare_video_resume("dlna:" + trimmed)
 	_apply_projection_visibility()
 	video_info_updated.emit(current_title, video_width, video_height)
 	status_message.emit(_tr("status_loading_dlna", [current_title]))
@@ -2360,8 +2782,14 @@ func recenter_view() -> void:
 
 	if ui_anchor:
 		_apply_ui_position_at_pitch(yaw)
+	if adjustment_anchor and adjustment_anchor.visible:
+		_apply_adjustment_position_at_pitch(yaw)
+	if pin_pad_anchor and pin_pad_anchor.visible:
+		_apply_pin_pad_position_at_pitch(yaw)
 
 func _on_video_size_changed(w: int, h: int) -> void:
+	if not _has_video_loaded:
+		return
 	video_width = w
 	video_height = h
 	if w > 0 and h > 0:
@@ -2385,13 +2813,21 @@ func _on_playback_state_changed(state: String) -> void:
 		if not _jf_item_id.is_empty() and _jf_pending_seek_ms > 0:
 			var target_ms := _jf_pending_seek_ms
 			_jf_pending_seek_ms = 0
+			_pending_resume_seek_ms = 0
 			seek_to_ms(target_ms)
+		elif _pending_resume_seek_ms > 0:
+			_try_apply_pending_resume_seek()
 	elif state == "ended":
+		if (not looping_enabled) and (not _active_media_key.is_empty()) and _active_media_key == _last_video_key:
+			_last_video_pos_ms = 0
+			_save_view_settings()
 		status_message.emit(_tr("status_ended"))
 		_stop_jellyfin_session()
 
 func _on_is_playing_changed(playing: bool) -> void:
 	is_playing = playing
+	if not playing:
+		_record_current_video_position(true)
 	if playing and _has_video_loaded and _ui_auto_hide_armed:
 		_ui_auto_hide_armed = false
 		if ui_anchor != null and ui_anchor.visible and not _webview_open:
@@ -2399,6 +2835,7 @@ func _on_is_playing_changed(playing: bool) -> void:
 			_ui_auto_hide_elapsed = 0.0
 	elif not playing and _ui_auto_hide_countdown_active:
 		_cancel_ui_auto_hide()
+	_apply_overall_aa()
 	state_updated.emit(playback_state, playing)
 	if not _jf_item_id.is_empty() and _active_cast_client != null:
 		_jf_last_pos_ms = _get_active_position_ms()
@@ -2498,6 +2935,7 @@ func smb_play(server_input: String, username: String, password: String, share: S
 			status_message.emit("Desktop preview cannot load SMB image.")
 		return
 	_cancel_active_image_mode()
+	_prepare_video_resume("smb:" + server_input.strip_edges().to_lower() + "/" + share + "/" + norm_rel)
 	_apply_projection_visibility()
 	video_info_updated.emit(current_title, video_width, video_height)
 	status_message.emit("Loading SMB video: " + current_title)

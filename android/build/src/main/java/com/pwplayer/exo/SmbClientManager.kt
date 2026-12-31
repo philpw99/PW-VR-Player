@@ -178,6 +178,7 @@ class SmbClientManager {
 
         val dirs = mutableListOf<JSONObject>()
         val files = mutableListOf<JSONObject>()
+        val subStems = HashSet<String>()
 
         val entries = if (relPath.isEmpty()) diskShare.list("") else diskShare.list(relPath)
         for (info in entries) {
@@ -197,7 +198,9 @@ class SmbClientManager {
                 )
             } else {
                 val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
-                if (ext in VIDEO_EXTS || ext in IMAGE_EXTS) {
+                if (ext in SUBTITLE_EXTS) {
+                    subStems.add(name.substringBeforeLast('.', name).lowercase(Locale.US))
+                } else if (ext in VIDEO_EXTS || ext in IMAGE_EXTS) {
                     files.add(
                         JSONObject()
                             .put("name", name)
@@ -210,6 +213,12 @@ class SmbClientManager {
                     )
                 }
             }
+        }
+
+        for (obj in files) {
+            val isImg = obj.optBoolean("is_image", false)
+            val stem = obj.optString("name").substringBeforeLast('.', "").lowercase(Locale.US)
+            obj.put("has_sub", !isImg && stem.isNotEmpty() && subStems.contains(stem))
         }
 
         dirs.sortBy { it.optString("name").lowercase(Locale.US) }

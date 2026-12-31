@@ -54,6 +54,12 @@ class StereoSurfaceRenderer {
             uniform vec2 uTexelSize;
             uniform int uFisheye;
             uniform int uAlphaPack;
+            uniform int uColorAdjust;
+            uniform float uBrightness;
+            uniform vec2 uHueCosSin;
+            uniform float uSaturation;
+            uniform float uEyeOffsetX;
+            uniform float uZoom;
 
             const float PI = 3.14159265359;
             const float HALF_PI = 1.57079632679;
@@ -64,13 +70,33 @@ class StereoSurfaceRenderer {
                 return texture2D(sTexture, uv).r;
             }
 
+            vec3 applyColorAdjust(vec3 col) {
+                if (uColorAdjust == 0) {
+                    return col;
+                }
+                col = clamp(col + vec3(uBrightness * 0.65), 0.0, 1.0);
+                // Fast branchless Rodrigues hue rotation around (1,1,1)/sqrt(3).
+                vec3 k = vec3(0.57735027);
+                col = col * uHueCosSin.x + cross(k, col) * uHueCosSin.y + k * dot(k, col) * (1.0 - uHueCosSin.x);
+                float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+                col = mix(vec3(luma), col, uSaturation);
+                return clamp(col, 0.0, 1.0);
+            }
+
             void main() {
-                vec2 srcUv = vLocalUv;
+                vec2 adjUv = (vLocalUv - vec2(0.5)) / max(uZoom, 0.1) + vec2(0.5) + vec2(uEyeOffsetX, 0.0);
+                if (adjUv.x < 0.0 || adjUv.x > 1.0 || adjUv.y < 0.0 || adjUv.y > 1.0) {
+                    gl_FragColor = (uAlphaPack == 1)
+                        ? vec4(0.0, 0.0, 0.0, 0.0)
+                        : vec4(0.0, 0.0, 0.0, 1.0);
+                    return;
+                }
+                vec2 srcUv = adjUv;
                 float fishEdge = 1.0;
                 if (uFisheye == 1) {
                     // Convert VR180 Equirectangular output coordinates to 180-deg equidistant Fisheye UV.
-                    float lon = (vLocalUv.x - 0.5) * PI;
-                    float lat = (vLocalUv.y - 0.5) * PI;
+                    float lon = (adjUv.x - 0.5) * PI;
+                    float lat = (adjUv.y - 0.5) * PI;
                     float cosLat = cos(lat);
                     float x = cosLat * sin(lon);
                     float y = sin(lat);
@@ -137,10 +163,10 @@ class StereoSurfaceRenderer {
                     }
 
                     vec2 texUv = (uStMatrix * vec4(subUv, 0.0, 1.0)).xy;
-                    vec4 color = texture2D(sTexture, texUv);
+                    vec3 adjCol = applyColorAdjust(texture2D(sTexture, texUv).rgb);
 
                     if (rawAlpha >= 0.94) {
-                        gl_FragColor = vec4(color.rgb * fishEdge, fishEdge);
+                        gl_FragColor = vec4(adjCol * fishEdge, fishEdge);
                         return;
                     }
 
@@ -155,13 +181,13 @@ class StereoSurfaceRenderer {
                     float edgeMask = smoothstep(0.06, 0.16, rawAlpha) * smoothstep(0.94, 0.84, rawAlpha);
                     float filtered = mix(rawAlpha, rawAlpha * 0.4 + diagAvg * 0.6, edgeMask);
                     float alpha = smoothstep(0.14, 0.86, filtered) * fishEdge;
-                    gl_FragColor = vec4(color.rgb * alpha, alpha);
+                    gl_FragColor = vec4(adjCol * alpha, alpha);
                     return;
                 }
 
                 vec2 texUv = (uStMatrix * vec4(subUv, 0.0, 1.0)).xy;
-                vec4 color = texture2D(sTexture, texUv);
-                gl_FragColor = vec4(color.rgb, 1.0);
+                vec3 adjCol = applyColorAdjust(texture2D(sTexture, texUv).rgb);
+                gl_FragColor = vec4(adjCol, 1.0);
             }
         """
 
@@ -207,6 +233,12 @@ class StereoSurfaceRenderer {
     private var uTexelSizeLoc: Int = -1
     private var uFisheyeLoc: Int = -1
     private var uAlphaPackLoc: Int = -1
+    private var uColorAdjustLoc: Int = -1
+    private var uBrightnessLoc: Int = -1
+    private var uHueCosSinLoc: Int = -1
+    private var uSaturationLoc: Int = -1
+    private var uEyeOffsetXLoc: Int = -1
+    private var uZoomLoc: Int = -1
 
     private val stMatrix = FloatArray(16)
     private val vertexBuffer: FloatBuffer
@@ -216,6 +248,11 @@ class StereoSurfaceRenderer {
     @Volatile var swapEyes: Boolean = false
     @Volatile var fisheyeMode: Boolean = false
     @Volatile var alphaPackMode: Boolean = false
+    @Volatile var brightness: Float = 0.0f
+    @Volatile var hueDeg: Float = 0.0f
+    @Volatile var saturation: Float = 1.0f
+    @Volatile var horizOffset: Float = 0.0f
+    @Volatile var zoom: Float = 1.0f
     @Volatile private var frameAvailable = false
     @Volatile private var hasFrame = false
 
@@ -303,6 +340,14 @@ class StereoSurfaceRenderer {
             videoHeight = height
             handler?.post {
                 inputTexture?.setDefaultBufferSize(width, height)
+            }
+        }
+    }
+
+    fun requestRedraw() {
+        handler?.post {
+            if (inputTexture != null && program != 0 && hasFrame) {
+                drawCurrentFrame()
             }
         }
     }
@@ -422,6 +467,12 @@ class StereoSurfaceRenderer {
         uTexelSizeLoc = GLES20.glGetUniformLocation(program, "uTexelSize")
         uFisheyeLoc = GLES20.glGetUniformLocation(program, "uFisheye")
         uAlphaPackLoc = GLES20.glGetUniformLocation(program, "uAlphaPack")
+        uColorAdjustLoc = GLES20.glGetUniformLocation(program, "uColorAdjust")
+        uBrightnessLoc = GLES20.glGetUniformLocation(program, "uBrightness")
+        uHueCosSinLoc = GLES20.glGetUniformLocation(program, "uHueCosSin")
+        uSaturationLoc = GLES20.glGetUniformLocation(program, "uSaturation")
+        uEyeOffsetXLoc = GLES20.glGetUniformLocation(program, "uEyeOffsetX")
+        uZoomLoc = GLES20.glGetUniformLocation(program, "uZoom")
 
         val st = SurfaceTexture(oesTextureId)
         st.setDefaultBufferSize(videoWidth, videoHeight)
@@ -487,11 +538,12 @@ class StereoSurfaceRenderer {
         }
 
         // Always clear right surface only if bound; in MONO mode render full frame to leftSurface.
+        val hOff = horizOffset
         if (leftEglSurface != EGL14.EGL_NO_SURFACE && leftOutputSurface?.isValid == true) {
-            renderToSurface(leftEglSurface, leftOffsetX, leftOffsetY, scaleX, scaleY)
+            renderToSurface(leftEglSurface, leftOffsetX, leftOffsetY, scaleX, scaleY, hOff)
         }
         if (stereoMode != MODE_MONO && rightEglSurface != EGL14.EGL_NO_SURFACE && rightOutputSurface?.isValid == true) {
-            renderToSurface(rightEglSurface, rightOffsetX, rightOffsetY, scaleX, scaleY)
+            renderToSurface(rightEglSurface, rightOffsetX, rightOffsetY, scaleX, scaleY, -hOff)
         }
     }
 
@@ -500,7 +552,8 @@ class StereoSurfaceRenderer {
         uvOffsetX: Float,
         uvOffsetY: Float,
         uvScaleX: Float,
-        uvScaleY: Float
+        uvScaleY: Float,
+        eyeOffsetX: Float
     ) {
         if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
             return
@@ -528,6 +581,17 @@ class StereoSurfaceRenderer {
         GLES20.glUniform2f(uTexelSizeLoc, 1f / tw, 1f / th)
         GLES20.glUniform1i(uFisheyeLoc, if (fisheyeMode) 1 else 0)
         GLES20.glUniform1i(uAlphaPackLoc, if (alphaPackMode) 1 else 0)
+        val br = brightness
+        val hd = hueDeg
+        val sat = saturation
+        val needsColor = kotlin.math.abs(br) > 0.001f || kotlin.math.abs(hd) > 0.1f || kotlin.math.abs(sat - 1.0f) > 0.001f
+        GLES20.glUniform1i(uColorAdjustLoc, if (needsColor) 1 else 0)
+        GLES20.glUniform1f(uBrightnessLoc, br)
+        val hueRad = Math.toRadians(hd.toDouble())
+        GLES20.glUniform2f(uHueCosSinLoc, kotlin.math.cos(hueRad).toFloat(), kotlin.math.sin(hueRad).toFloat())
+        GLES20.glUniform1f(uSaturationLoc, sat)
+        GLES20.glUniform1f(uEyeOffsetXLoc, eyeOffsetX)
+        GLES20.glUniform1f(uZoomLoc, zoom.coerceIn(0.5f, 2.0f))
 
         GLES20.glEnableVertexAttribArray(aPositionLoc)
         GLES20.glVertexAttribPointer(aPositionLoc, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)

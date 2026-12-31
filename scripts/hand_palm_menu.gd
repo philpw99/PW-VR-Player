@@ -80,6 +80,7 @@ var _latched_btn: int = -1
 var _click_cooldown: float = 0.0
 var _right_near_menu: bool = false
 var _is_windows: bool = false
+var enabled: bool = false
 var suppress_open: bool = false
 
 const COL_BTN_NORMAL := Color(0.13, 0.19, 0.29, 0.96)
@@ -397,6 +398,16 @@ func _is_hand_pinching_now(tracker: XRHandTracker, was_pinching: bool) -> Dictio
 	return { "pinching": pinching, "pos": (thumb_pos + index_pos) * 0.5 }
 
 func _process(delta: float) -> void:
+	if not enabled:
+		if _menu_visible:
+			_hide_menu()
+		_open_timer = 0.0
+		_left_pinching = false
+		_right_near_menu = false
+		if _finger_dot:
+			_finger_dot.visible = false
+		return
+
 	if _click_cooldown > 0.0:
 		_click_cooldown = maxf(0.0, _click_cooldown - delta)
 

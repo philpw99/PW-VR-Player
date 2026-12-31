@@ -1,6 +1,31 @@
 PW VR Player - Changelog
 ========================
 
+v1.5.5 (2026-12-31)
+-------------------
+Standalone 3D Video Adjustment Window (All Platforms):
+- Added an independent right-side 3D Video Adjustment window (remains visible and interactive even when the main UI is hidden or switching tabs) with real-time Brightness, Hue, Saturation, H Offset, and Zoom adjustments across Android/Quest (GLES) and Windows OpenXR (Vulkan).
+- Added "-", "+", and per-slider Reset icon buttons on every adjustment slider alongside Reset All and multi-window VR raycast support.
+
+Kiosk Mode & 4-Digit PIN Lock (All Platforms):
+- Added right-aligned Kiosk and PIN buttons on the Player tab with a standalone 3D 4-digit numeric keypad (and Windows desktop mouse/keyboard support).
+- First-time Kiosk setup and PIN changes require typing the new 4-digit PIN twice to confirm both match. While in Kiosk mode, the main UI and hand-tracking palm menu stay locked until the correct PIN is entered.
+
+Last-Video Resume & File List Highlighting (All Platforms):
+- Automatically remembers only the last played video's timestamp across Local Files, SMB, DLNA, and Stream URL, and resumes from that position when replayed.
+- Highlights the last played video file across Local Files, SMB, and DLNA lists (updating live as new videos play).
+
+Help Tab, Subtitle Badges & UI Polish (All Platforms):
+- Added a dedicated Help tab with User Guide (opens language/platform-specific guide), Button Map, Key Map, Change Log, and Privacy Claim.
+- Added a right-edge cyan CC badge on video rows in Local Files, SMB, and DLNA whenever a matching same-name subtitle file exists.
+- Added icons to UP, Close Media, Re-Center, and Windows Drives (hard disk icon + narrower drives column), converted Subtitle Color to a compact popup dropdown, displayed app version next to the enlarged PW VR PLAYER header, moved resolution/codec info to the bottom bar, moved Passthrough to the Player tab, right-aligned Alpha Pack (shown only in VR180 Fisheye mode on Android), and fixed Close Media staying greyed out after closing media.
+
+Quest 3 Anti-Aliasing, Hand Tracking & VR Controls:
+- Added an explicit "Hand Tracking: ON / OFF" toggle next to Passthrough (controller-to-hand auto-switching disabled by default).
+- Both-hands pinch now hides the UI when media (video or image) is playing and UI is visible, and shows the UI when hidden; showing a hidden UI now waits for full trigger/pinch press-and-release to prevent accidental clicks on UI buttons.
+- Added vertical title bar dragging for both VR controllers (trigger) and hand tracking (pinch) to move the UI up and down anytime.
+- Fixed UI fuzziness on Pause and UI size jump on playback start by keeping the 1.5x OpenXR swapchain constant with FXAA disabled and toggling only MSAA (OFF during active video playback, 2x when paused/idle).
+
 v1.5.0 (2026-12-30)
 -------------------
 DeoVR Alpha-Pack Passthrough Playback (Meta Quest 3):

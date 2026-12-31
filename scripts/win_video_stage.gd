@@ -78,11 +78,22 @@ uniform int stereo_mode = 0;
 uniform bool swap_eyes = false;
 uniform bool fisheye_mode = false;
 uniform bool bgra_swizzle = false;
+uniform bool color_adjust = false;
+uniform float brightness = 0.0;
+uniform vec2 hue_cos_sin = vec2(1.0, 0.0);
+uniform float saturation = 1.0;
+uniform float horiz_offset = 0.0;
+uniform float zoom = 1.0;
 
 void fragment() {
-	vec2 uv = UV;
-	bool out_of_bounds = false;
-	if (fisheye_mode) {
+	int eye = VIEW_INDEX;
+	if (swap_eyes) {
+		eye = 1 - eye;
+	}
+	float eye_sign = (stereo_mode == 0) ? 1.0 : ((eye == 0) ? 1.0 : -1.0);
+	vec2 uv = (UV - vec2(0.5)) / max(zoom, 0.1) + vec2(0.5) + vec2(horiz_offset * eye_sign, 0.0);
+	bool out_of_bounds = (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0);
+	if (!out_of_bounds && fisheye_mode) {
 		float lon = (uv.x - 0.5) * 3.14159265;
 		float lat = (0.5 - uv.y) * 3.14159265;
 		float cos_lat = cos(lat);
@@ -98,10 +109,6 @@ void fragment() {
 			uv = vec2(0.5 + 0.5 * r * cos(phi), 0.5 - 0.5 * r * sin(phi));
 		}
 	}
-	int eye = VIEW_INDEX;
-	if (swap_eyes) {
-		eye = 1 - eye;
-	}
 	if (stereo_mode == 1) {
 		uv.x = uv.x * 0.5 + (eye == 1 ? 0.5 : 0.0);
 	} else if (stereo_mode == 2) {
@@ -110,6 +117,13 @@ void fragment() {
 	vec3 col = texture(video_tex, clamp(uv, vec2(0.0), vec2(1.0))).rgb;
 	if (bgra_swizzle) {
 		col = col.bgr;
+	}
+	if (color_adjust) {
+		col = clamp(col + vec3(brightness * 0.65), 0.0, 1.0);
+		vec3 k = vec3(0.57735027);
+		col = col * hue_cos_sin.x + cross(k, col) * hue_cos_sin.y + k * dot(k, col) * (1.0 - hue_cos_sin.x);
+		float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+		col = clamp(mix(vec3(luma), col, saturation), 0.0, 1.0);
 	}
 	ALBEDO = out_of_bounds ? vec3(0.0) : col;
 }
@@ -380,6 +394,18 @@ func hide_all() -> void:
 	for n in [_quad_mesh_inst, _cyl_mesh_inst, _vr180_mesh_inst, _vr360_mesh_inst]:
 		if n:
 			n.visible = false
+
+func set_video_adjustments(br: float, hue_deg: float, sat: float, h_off: float, z: float) -> void:
+	if _mat == null:
+		return
+	var needs_color := absf(br) > 0.001 or absf(hue_deg) > 0.1 or absf(sat - 1.0) > 0.001
+	var hr := deg_to_rad(hue_deg)
+	_mat.set_shader_parameter("color_adjust", needs_color)
+	_mat.set_shader_parameter("brightness", br)
+	_mat.set_shader_parameter("hue_cos_sin", Vector2(cos(hr), sin(hr)))
+	_mat.set_shader_parameter("saturation", sat)
+	_mat.set_shader_parameter("horiz_offset", h_off)
+	_mat.set_shader_parameter("zoom", clampf(z, 0.5, 2.0))
 
 func configure(
 	has_video: bool,

@@ -8,6 +8,7 @@ signal primary_pressed
 signal secondary_pressed
 signal clicked_outside_ui
 signal drag_updated(pointer: Node, dragging: bool, origin: Vector3, forward: Vector3)
+signal ui_title_drag_updated(pointer: Node, dragging: bool, origin: Vector3, forward: Vector3)
 signal scroll_updated(hover_pos: Vector2, hovering_ui: bool, scroll_delta_px: float)
 signal seek_requested(delta_ms: int)
 signal webview_resize_updated(pointer: Node, resizing: bool, edge: Vector2i, origin: Vector3, forward: Vector3)
@@ -19,6 +20,12 @@ signal user_button_or_pinch_pressed
 @export var ui_viewport: SubViewport
 @export var ui_panel_size: Vector2 = Vector2(1.92, 1.14)
 @export var ui_curve_radius: float = 0.0
+@export var aux_panel_node: Node3D
+@export var aux_viewport: SubViewport
+@export var aux_panel_size: Vector2 = Vector2(0.96, 0.60)
+@export var pin_panel_node: Node3D
+@export var pin_viewport: SubViewport
+@export var pin_panel_size: Vector2 = Vector2(0.62, 0.76)
 @export var controller_mesh: Node3D
 @export var controller_model_node: Node3D
 @export var hand_tracker_node: Node3D
@@ -46,6 +53,10 @@ var _was_pressed: bool = false
 var _was_any_pressed: bool = false
 var _was_gripping: bool = false
 var _last_uv: Vector2 = Vector2(-1, -1)
+var _hover_vp: SubViewport = null
+var _press_vp: SubViewport = null
+var _press_panel_node: Node3D = null
+var _press_panel_size: Vector2 = Vector2.ZERO
 var _hovering_ui: bool = false
 var _smoothed_origin: Vector3 = Vector3.ZERO
 var _smoothed_forward: Vector3 = Vector3.FORWARD
@@ -54,10 +65,14 @@ var _pinch_active: bool = false
 var _using_hand: bool = false
 var _hand_pinching: bool = false
 var _suppress_click_until_release: bool = false
+var _pending_show_ui_on_release: bool = false
+var _dragging_ui_title: bool = false
+var title_bar_hit_test: Callable = Callable()
 var _stick_seek_dir: int = 0
 var _stick_seek_repeat_timer: float = 0.0
 var webview_resize_enabled: bool = false
 var external_interaction_active: bool = false
+var hand_tracking_enabled: bool = false
 var hide_controller_visuals: bool = false
 var desktop_mouse_priority: bool = false
 var _resizing_border: bool = false
@@ -329,6 +344,9 @@ func _get_hand_tracker() -> XRHandTracker:
 func is_hand_pinching() -> bool:
 	return _hand_pinching
 
+func is_dragging_ui_title() -> bool:
+	return _dragging_ui_title
+
 func suppress_until_release() -> void:
 	_suppress_click_until_release = true
 
@@ -373,7 +391,7 @@ func _is_physical_controller_active() -> bool:
 	if _is_windows or not _is_meta_headset:
 		# On Windows PCVR (Pimax / SteamVR / WMR / Quest Link) and non-Meta Android headsets (Pico 4 / Ultra),
 		# accept the controller if aim, grip, or default pose has tracking data.
-		if not _is_windows:
+		if not _is_windows and hand_tracking_enabled:
 			var other_hand_name := "/user/hand_tracker/right" if is_left else "/user/hand_tracker/left"
 			var other_ht := XRServer.get_tracker(other_hand_name) as XRHandTracker
 			if _is_optical_hand_active(other_ht):
@@ -400,13 +418,14 @@ func _is_physical_controller_active() -> bool:
 			return false
 		if grip_node.position.length_squared() < 0.0001:
 			return false
-	# If the opposite hand is optically tracked, Quest is in hand-tracking mode.
-	var other_name := "/user/hand_tracker/right" if is_left else "/user/hand_tracker/left"
-	var other_tracker := XRServer.get_tracker(other_name) as XRHandTracker
-	if _is_optical_hand_active(other_tracker):
-		return false
-	if _hand_tracker != null and _hand_tracker.hand_tracking_source == XRHandTracker.HAND_TRACKING_SOURCE_UNOBSTRUCTED:
-		return false
+	# If auto hand tracking is enabled and the opposite hand is optically tracked, Quest is in hand-tracking mode.
+	if hand_tracking_enabled:
+		var other_name := "/user/hand_tracker/right" if is_left else "/user/hand_tracker/left"
+		var other_tracker := XRServer.get_tracker(other_name) as XRHandTracker
+		if _is_optical_hand_active(other_tracker):
+			return false
+		if _hand_tracker != null and _hand_tracker.hand_tracking_source == XRHandTracker.HAND_TRACKING_SOURCE_UNOBSTRUCTED:
+			return false
 	return true
 
 func _maybe_log_windows_xr_diag(delta: float, hand_active: bool, controller_active: bool) -> void:
@@ -450,7 +469,7 @@ func _process(delta: float) -> void:
 	# a genuine physical Touch controller.
 	var aim_active := _controller != null and _controller.get_is_active() and _controller.get_has_tracking_data()
 	_hand_tracker = _get_hand_tracker()
-	var hand_active := _is_optical_hand_active(_hand_tracker)
+	var hand_active := hand_tracking_enabled and _is_optical_hand_active(_hand_tracker)
 	var controller_active := (not hand_active) and _is_physical_controller_active()
 	_maybe_log_windows_xr_diag(delta, hand_active, controller_active)
 
@@ -571,6 +590,7 @@ func _process(delta: float) -> void:
 		_using_hand = false
 		_hand_pinching = false
 		_suppress_click_until_release = false
+		_pending_show_ui_on_release = false
 		_stick_seek_dir = 0
 		_has_smooth_pose = false
 		if controller_mesh:
@@ -583,11 +603,16 @@ func _process(delta: float) -> void:
 		_ray_mesh.visible = false
 		_dot_mesh.visible = false
 		if _was_pressed:
-			_send_mouse_button(_last_uv, false)
+			_send_mouse_button(_last_uv, false, _press_vp)
 			_was_pressed = false
+			_press_vp = null
+			_press_panel_node = null
 		if _was_gripping:
 			drag_updated.emit(self, false, Vector3.ZERO, Vector3.FORWARD)
 			_was_gripping = false
+		if _dragging_ui_title:
+			ui_title_drag_updated.emit(self, false, Vector3.ZERO, Vector3.FORWARD)
+			_dragging_ui_title = false
 		if _resizing_border:
 			webview_resize_updated.emit(self, false, Vector2i.ZERO, Vector3.ZERO, Vector3.FORWARD)
 			_resizing_border = false
@@ -600,23 +625,33 @@ func _process(delta: float) -> void:
 
 	if external_interaction_active:
 		_hand_pinching = false
+		_pending_show_ui_on_release = false
 		_ray_mesh.visible = false
 		_dot_mesh.visible = false
 		if _was_pressed:
-			_send_mouse_button(_last_uv, false)
+			_send_mouse_button(_last_uv, false, _press_vp)
 			_was_pressed = false
+			_press_vp = null
+			_press_panel_node = null
+		if _dragging_ui_title:
+			ui_title_drag_updated.emit(self, false, Vector3.ZERO, Vector3.FORWARD)
+			_dragging_ui_title = false
 		_was_any_pressed = pressed
 		return
 
 	_hand_pinching = _using_hand and pressed
 	if (pressed and not _was_any_pressed) or (gripping and not _was_gripping):
 		user_button_or_pinch_pressed.emit()
-	if not pressed:
+	var fully_released := not pressed
+	if (not _using_hand) and controller_active and _controller:
+		fully_released = _controller.get_float("trigger") < 0.20 and (not _controller.is_button_pressed("trigger_click")) and (not _controller.is_button_pressed("select_button"))
+	if _suppress_click_until_release and fully_released:
 		_suppress_click_until_release = false
 	var effective_pressed := pressed and not _suppress_click_until_release
 
 	# Handle grip-button video surface dragging.
 	if gripping or _was_gripping:
+		_pending_show_ui_on_release = false
 		drag_updated.emit(self, gripping, origin, forward)
 		_was_gripping = gripping
 
@@ -625,6 +660,9 @@ func _process(delta: float) -> void:
 	var hit_normal := ui_panel_node.global_transform.basis.z.normalized() if ui_panel_node else Vector3.BACK
 	var hit_uv := Vector2(-1, -1)
 	var hit_local := Vector2.ZERO
+	var hit_vp: SubViewport = null
+	var hit_panel_node: Node3D = null
+	var hit_panel_size := Vector2.ZERO
 	var hitting := false
 	var hover_resize_edge := Vector2i.ZERO
 
@@ -638,8 +676,39 @@ func _process(delta: float) -> void:
 			if res.inside:
 				hitting = true
 				hit_uv = res.uv
+				hit_vp = ui_viewport
+				hit_panel_node = ui_panel_node
+				hit_panel_size = ui_panel_size
 			if webview_resize_enabled and not gripping:
 				hover_resize_edge = _detect_resize_edge(hit_local)
+
+	if aux_panel_node and aux_panel_node.visible and aux_viewport:
+		var aux_res := _intersect_flat_panel(aux_panel_node, aux_panel_size, origin, forward, false)
+		if aux_res.hit and aux_res.inside and aux_res.distance < hit_dist:
+			hit_dist = aux_res.distance
+			hit_point = aux_res.point
+			hit_normal = aux_res.normal
+			hit_local = aux_res.local
+			hit_uv = aux_res.uv
+			hit_vp = aux_viewport
+			hit_panel_node = aux_panel_node
+			hit_panel_size = aux_panel_size
+			hitting = true
+			hover_resize_edge = Vector2i.ZERO
+
+	if pin_panel_node and pin_panel_node.visible and pin_viewport:
+		var pin_res := _intersect_flat_panel(pin_panel_node, pin_panel_size, origin, forward, false)
+		if pin_res.hit and pin_res.inside and pin_res.distance < hit_dist:
+			hit_dist = pin_res.distance
+			hit_point = pin_res.point
+			hit_normal = pin_res.normal
+			hit_local = pin_res.local
+			hit_uv = pin_res.uv
+			hit_vp = pin_viewport
+			hit_panel_node = pin_panel_node
+			hit_panel_size = pin_panel_size
+			hitting = true
+			hover_resize_edge = Vector2i.ZERO
 
 	if not webview_resize_enabled and _resizing_border:
 		webview_resize_updated.emit(self, false, Vector2i.ZERO, origin, forward)
@@ -658,13 +727,27 @@ func _process(delta: float) -> void:
 		webview_resize_updated.emit(self, true, _resize_edge, origin, forward)
 
 	var on_resize_border := _resizing_border or (hover_resize_edge != Vector2i.ZERO)
-	_hovering_ui = hitting or on_resize_border
+	var hovering_title_bar := hitting and (hit_vp == ui_viewport) and (not gripping) and (not on_resize_border) and title_bar_hit_test.is_valid() and bool(title_bar_hit_test.call(_uv_to_viewport(hit_uv, ui_viewport)))
 
-	# Show laser beam & cursor when pointing at UI, resizing border, dragging surface, or holding controller.
+	# Handle title bar trigger/pinch-and-drag (vertical UI positioning) for both controllers and hand tracking.
+	if _dragging_ui_title:
+		if effective_pressed and (not gripping) and ui_panel_node != null and ui_panel_node.visible:
+			ui_title_drag_updated.emit(self, true, origin, forward)
+		else:
+			ui_title_drag_updated.emit(self, false, origin, forward)
+			_dragging_ui_title = false
+	elif hovering_title_bar and effective_pressed and (not _was_any_pressed) and (not _was_pressed):
+		_dragging_ui_title = true
+		ui_title_drag_updated.emit(self, true, origin, forward)
+
+	_hovering_ui = hitting or on_resize_border or _dragging_ui_title
+
+	# Show laser beam & cursor when pointing at any UI window, resizing border, dragging surface/title, or holding controller.
+	var any_panel_visible := (ui_panel_node != null and ui_panel_node.visible) or (aux_panel_node != null and aux_panel_node.visible) or (pin_panel_node != null and pin_panel_node.visible)
 	var suppress_ctrl_ray := _is_windows and (not _using_hand) and hide_controller_visuals
-	var show_ray := (not suppress_ctrl_ray) and (gripping or hitting or on_resize_border or (not _using_hand and ui_panel_node and ui_panel_node.visible))
+	var show_ray := (not suppress_ctrl_ray) and (gripping or _dragging_ui_title or hitting or on_resize_border or (not _using_hand and any_panel_visible))
 	_ray_mesh.visible = show_ray
-	_dot_mesh.visible = (not suppress_ctrl_ray) and (hitting or on_resize_border) and not gripping
+	_dot_mesh.visible = (not suppress_ctrl_ray) and (hitting or on_resize_border or _dragging_ui_title) and not gripping
 
 	if show_ray:
 		var mid := origin + forward * (hit_dist * 0.5)
@@ -674,8 +757,8 @@ func _process(delta: float) -> void:
 		# CylinderMesh runs along local Y, so rotate X by 90 deg to align with -Z.
 		_ray_mesh.global_basis = xform.basis * Basis(Vector3.RIGHT, PI * 0.5)
 		_ray_mesh.scale = Vector3(1.0, maxf(0.05, hit_dist), 1.0)
-		if gripping:
-			_ray_material.albedo_color = Color(1.0, 0.72, 0.25, 0.90)
+		if gripping or _dragging_ui_title:
+			_ray_material.albedo_color = Color(1.0, 0.72, 0.25, 0.92)
 		elif on_resize_border:
 			_ray_material.albedo_color = Color(0.25, 0.95, 1.0, 0.95) if _resizing_border else Color(0.40, 0.92, 1.0, 0.85)
 		else:
@@ -690,8 +773,8 @@ func _process(delta: float) -> void:
 			var mag := (absf(stick.y) - STICK_SCROLL_DEADZONE) / (1.0 - STICK_SCROLL_DEADZONE)
 			# Stick up (+Y) scrolls up (decreases scroll_vertical); stick down (-Y) scrolls down.
 			var delta_px := -signf(stick.y) * mag * STICK_SCROLL_SPEED * delta
-			var vp_pos := _uv_to_viewport(hit_uv) if (hitting and ui_viewport) else Vector2(-1.0, -1.0)
-			scroll_updated.emit(vp_pos, hitting, delta_px)
+			var vp_pos := _uv_to_viewport(hit_uv, ui_viewport) if (hitting and hit_vp == ui_viewport and ui_viewport) else Vector2(-1.0, -1.0)
+			scroll_updated.emit(vp_pos, hitting and hit_vp == ui_viewport, delta_px)
 
 		var horiz_dominant := absf(stick.x) > absf(stick.y)
 		if _stick_seek_dir == 0:
@@ -711,39 +794,107 @@ func _process(delta: float) -> void:
 	else:
 		_stick_seek_dir = 0
 
-	if on_resize_border and not gripping:
+	if _dragging_ui_title:
+		_pending_show_ui_on_release = false
+		_dot_mesh.global_position = hit_point + hit_normal * 0.008
+		_dot_material.albedo_color = Color(1.0, 0.78, 0.25, 1.0)
+		_dot_mesh.scale = Vector3.ONE * 1.4
+		if _was_pressed:
+			_send_mouse_button(_last_uv, false, _press_vp)
+			_was_pressed = false
+			_press_vp = null
+			_press_panel_node = null
+	elif on_resize_border and not gripping:
 		_dot_mesh.global_position = hit_point + hit_normal * 0.008
 		_dot_material.albedo_color = Color(1.0, 0.82, 0.25, 1.0) if _resizing_border else Color(0.25, 0.95, 1.0, 1.0)
 		_dot_mesh.scale = Vector3.ONE * (1.55 if _resizing_border else 1.35)
 		if _was_pressed:
-			_send_mouse_button(_last_uv, false)
+			_send_mouse_button(_last_uv, false, _press_vp)
 			_was_pressed = false
+			_press_vp = null
+			_press_panel_node = null
 	elif hitting and not gripping:
+		_pending_show_ui_on_release = false
 		_dot_mesh.global_position = hit_point + hit_normal * 0.008
-		_dot_material.albedo_color = Color(0.35, 0.95, 0.65, 1.0) if effective_pressed else Color(1.0, 1.0, 1.0, 1.0)
+		if effective_pressed:
+			_dot_material.albedo_color = Color(0.35, 0.95, 0.65, 1.0)
+		elif hovering_title_bar:
+			_dot_material.albedo_color = Color(1.0, 0.86, 0.40, 1.0)
+		else:
+			_dot_material.albedo_color = Color(1.0, 1.0, 1.0, 1.0)
 		_dot_mesh.scale = Vector3.ONE * (1.25 if effective_pressed else 1.0)
 
+		var target_vp := _press_vp if (_was_pressed and _press_vp != null) else hit_vp
+		var target_uv := hit_uv
+		if _was_pressed and _press_vp != null and hit_vp != _press_vp and _press_panel_node != null:
+			var drag_res := _intersect_flat_panel(_press_panel_node, _press_panel_size, origin, forward, true)
+			if drag_res.hit:
+				target_uv = drag_res.uv
+			else:
+				target_uv = _last_uv
+		if _hover_vp != target_vp:
+			_last_uv = Vector2(-1, -1)
+			_hover_vp = target_vp
+
 		var allow_hover_motion := (not desktop_mouse_priority) and (not suppress_ctrl_ray)
-		var uv_moved := _last_uv.x < 0.0 or hit_uv.distance_to(_last_uv) > 0.0008
+		var uv_moved := _last_uv.x < 0.0 or target_uv.distance_to(_last_uv) > 0.0008
 		if effective_pressed != _was_pressed:
-			_send_mouse_motion(hit_uv)
-			_send_mouse_button(hit_uv, effective_pressed)
-			_was_pressed = effective_pressed
-			_last_uv = hit_uv
+			if effective_pressed and _was_any_pressed:
+				# Trigger/pinch was already held before UI became visible or ray entered UI;
+				# ignore until user lets go of the trigger.
+				_suppress_click_until_release = true
+			else:
+				if effective_pressed:
+					_press_vp = hit_vp
+					_press_panel_node = hit_panel_node
+					_press_panel_size = hit_panel_size
+					target_vp = hit_vp
+					target_uv = hit_uv
+				_send_mouse_motion(target_uv, target_vp)
+				_send_mouse_button(target_uv, effective_pressed, target_vp)
+				_was_pressed = effective_pressed
+				_last_uv = target_uv
+				if not effective_pressed:
+					_press_vp = null
+					_press_panel_node = null
 		elif effective_pressed or (allow_hover_motion and uv_moved):
-			_send_mouse_motion(hit_uv)
-			_last_uv = hit_uv
+			_send_mouse_motion(target_uv, target_vp)
+			_last_uv = target_uv
 	else:
-		# Fresh trigger/pinch outside the UI toggles the UI closed (or back open if hidden).
-		# In hand tracking mode when UI is hidden, require BOTH hands pinching (handled in main.gd)
-		# so accidental single-hand pinches do not pop up the UI.
+		# Fresh trigger/pinch outside all UI windows toggles the main UI:
+		# - When UI is visible: hide on press (and suppress clicks until released).
+		# - When UI is hidden: wait until trigger is pressed AND released before showing UI,
+		#   so nothing on the UI can be pressed while holding the trigger.
+		# - In hand tracking mode when UI is hidden, require BOTH hands pinching (handled in main.gd).
 		var ui_visible := ui_panel_node != null and ui_panel_node.visible
-		var allow_outside_toggle := (not _using_hand) or ui_visible
-		if allow_outside_toggle and not gripping and effective_pressed and not _was_any_pressed and not _was_pressed:
-			clicked_outside_ui.emit()
-		if _was_pressed and not effective_pressed:
-			_send_mouse_button(_last_uv, false)
-			_was_pressed = false
+		var pin_visible := pin_panel_node != null and pin_panel_node.visible
+		if ui_visible or pin_visible:
+			_pending_show_ui_on_release = false
+			if not gripping and effective_pressed and not _was_any_pressed and not _was_pressed:
+				_suppress_click_until_release = true
+				clicked_outside_ui.emit()
+		else:
+			if (not _using_hand) and not gripping:
+				if effective_pressed and not _was_any_pressed and not _was_pressed:
+					_pending_show_ui_on_release = true
+				elif _pending_show_ui_on_release and fully_released:
+					_pending_show_ui_on_release = false
+					_suppress_click_until_release = true
+					clicked_outside_ui.emit()
+			else:
+				_pending_show_ui_on_release = false
+		if _was_pressed:
+			if effective_pressed and _press_vp != null and _press_panel_node != null:
+				# Keep dragging sliders smoothly even if ray drifts slightly past the panel edge.
+				var drag_res := _intersect_flat_panel(_press_panel_node, _press_panel_size, origin, forward, true)
+				if drag_res.hit:
+					_send_mouse_motion(drag_res.uv, _press_vp)
+					_last_uv = drag_res.uv
+			elif not effective_pressed:
+				_send_mouse_button(_last_uv, false, _press_vp)
+				_was_pressed = false
+				_press_vp = null
+				_press_panel_node = null
 
 	_was_any_pressed = pressed
 
@@ -837,6 +988,15 @@ func _intersect_ui_plane(origin: Vector3, direction: Vector3, allow_outer_margin
 			"uv": Vector2(u_c, v_c)
 		}
 
+	return _intersect_flat_panel(ui_panel_node, ui_panel_size, origin, direction, allow_outer_margin)
+
+func _intersect_flat_panel(panel_node: Node3D, panel_size: Vector2, origin: Vector3, direction: Vector3, allow_outer_margin: bool = false) -> Dictionary:
+	if panel_node == null:
+		return { "hit": false }
+	var panel_xf := panel_node.global_transform
+	var half_w := panel_size.x * 0.5
+	var half_h := panel_size.y * 0.5
+	var margin := RESIZE_OUTER_MARGIN if allow_outer_margin else 0.0
 	var normal := panel_xf.basis.z.normalized()
 	var denom := direction.dot(normal)
 	if absf(denom) < 0.0001:
@@ -849,8 +1009,8 @@ func _intersect_ui_plane(origin: Vector3, direction: Vector3, allow_outer_margin
 	var inside := absf(hit_local.x) <= half_w and absf(hit_local.y) <= half_h
 	if not inside and (absf(hit_local.x) > half_w + margin or absf(hit_local.y) > half_h + margin):
 		return { "hit": false }
-	var u := clampf((hit_local.x + half_w) / ui_panel_size.x, 0.0, 1.0)
-	var v := clampf(1.0 - ((hit_local.y + half_h) / ui_panel_size.y), 0.0, 1.0)
+	var u := clampf((hit_local.x + half_w) / panel_size.x, 0.0, 1.0)
+	var v := clampf(1.0 - ((hit_local.y + half_h) / panel_size.y), 0.0, 1.0)
 	return {
 		"hit": true,
 		"inside": inside,
@@ -861,23 +1021,32 @@ func _intersect_ui_plane(origin: Vector3, direction: Vector3, allow_outer_margin
 		"uv": Vector2(u, v)
 	}
 
-func _uv_to_viewport(uv: Vector2) -> Vector2:
-	return Vector2(uv.x * ui_viewport.size.x, uv.y * ui_viewport.size.y)
+func _uv_to_viewport(uv: Vector2, vp: SubViewport = null) -> Vector2:
+	var target := vp if vp != null else ui_viewport
+	if target == null:
+		return Vector2.ZERO
+	return Vector2(uv.x * target.size.x, uv.y * target.size.y)
 
-func _send_mouse_motion(uv: Vector2) -> void:
+func _send_mouse_motion(uv: Vector2, vp: SubViewport = null) -> void:
+	var target := vp if vp != null else ui_viewport
+	if target == null:
+		return
 	var ev := InputEventMouseMotion.new()
-	var pos := _uv_to_viewport(uv)
+	var pos := _uv_to_viewport(uv, target)
 	ev.position = pos
 	ev.global_position = pos
 	if _last_uv.x >= 0.0:
-		ev.relative = pos - _uv_to_viewport(_last_uv)
-	ui_viewport.push_input(ev)
+		ev.relative = pos - _uv_to_viewport(_last_uv, target)
+	target.push_input(ev)
 
-func _send_mouse_button(uv: Vector2, pressed: bool) -> void:
+func _send_mouse_button(uv: Vector2, pressed: bool, vp: SubViewport = null) -> void:
+	var target := vp if vp != null else ui_viewport
+	if target == null:
+		return
 	var ev := InputEventMouseButton.new()
-	var pos := _uv_to_viewport(uv)
+	var pos := _uv_to_viewport(uv, target)
 	ev.position = pos
 	ev.global_position = pos
 	ev.button_index = MOUSE_BUTTON_LEFT
 	ev.pressed = pressed
-	ui_viewport.push_input(ev)
+	target.push_input(ev)

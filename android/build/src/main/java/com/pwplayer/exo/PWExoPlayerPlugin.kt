@@ -478,6 +478,16 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
     }
 
     @UsedByGodot
+    fun setVideoAdjustments(brightness: Float, hueDeg: Float, saturation: Float, horizOffset: Float, zoom: Float) {
+        stereoRenderer.brightness = brightness.coerceIn(-0.5f, 0.5f)
+        stereoRenderer.hueDeg = hueDeg.coerceIn(-180f, 180f)
+        stereoRenderer.saturation = saturation.coerceIn(0f, 2f)
+        stereoRenderer.horizOffset = horizOffset.coerceIn(-0.1f, 0.1f)
+        stereoRenderer.zoom = zoom.coerceIn(0.5f, 2f)
+        stereoRenderer.requestRedraw()
+    }
+
+    @UsedByGodot
     fun setSwapEyes(swap: Boolean) {
         swapEyes = swap
         stereoRenderer.swapEyes = swap
@@ -1229,8 +1239,9 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
 
                 val dirMap = LinkedHashMap<String, JSONObject>()
                 val fileMap = LinkedHashMap<String, JSONObject>()
+                val subStems = HashSet<String>()
 
-                // 1. Direct filesystem listing for folders & visible media files
+                // 1. Direct filesystem listing for folders, visible media files, & matching subtitles
                 try {
                     targetDir.listFiles()?.forEach { child ->
                         val cname = child.name
@@ -1247,7 +1258,9 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
                             }
                         } else if (child.isFile) {
                             val ext = child.extension.lowercase(Locale.US)
-                            if (ext in VIDEO_EXTENSIONS || ext in IMAGE_EXTENSIONS) {
+                            if (ext in SUBTITLE_EXTENSIONS) {
+                                subStems.add(cname.substringBeforeLast('.', cname).lowercase(Locale.US))
+                            } else if (ext in VIDEO_EXTENSIONS || ext in IMAGE_EXTENSIONS) {
                                 val key = cname.lowercase(Locale.US)
                                 fileMap[key] = JSONObject().apply {
                                     put("name", cname)
@@ -1353,6 +1366,44 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
                 }
                 mergeMediaStore(false)
                 mergeMediaStore(true)
+
+                // Also check MediaStore.Files for subtitle stems in this folder (scoped storage support)
+                try {
+                    val filesUri = MediaStore.Files.getContentUri("external")
+                    val subProj = arrayOf(
+                        MediaStore.MediaColumns.DISPLAY_NAME,
+                        MediaStore.MediaColumns.DATA,
+                        MediaStore.MediaColumns.RELATIVE_PATH
+                    )
+                    act.contentResolver.query(filesUri, subProj, null, null, null)?.use { c ->
+                        val nameCol = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                        val dataCol = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+                        val relCol = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                        while (c.moveToNext()) {
+                            val sname = if (nameCol >= 0) (c.getString(nameCol) ?: "") else ""
+                            if (sname.isEmpty()) continue
+                            val sext = sname.substringAfterLast('.', "").lowercase(Locale.US)
+                            if (sext !in SUBTITLE_EXTENSIONS) continue
+                            val sdata = if (dataCol >= 0) (c.getString(dataCol) ?: "") else ""
+                            var srel = if (relCol >= 0) (c.getString(relCol) ?: "") else ""
+                            srel = srel.replace('\\', '/').trim('/')
+                            if (srel.isEmpty() && sdata.startsWith("$rootCanon/")) {
+                                val sub = sdata.substring(rootCanon.length + 1)
+                                val lastSlash = sub.lastIndexOf('/')
+                                srel = if (lastSlash > 0) sub.substring(0, lastSlash) else ""
+                            }
+                            if (srel.equals(relFromRoot, ignoreCase = true)) {
+                                subStems.add(sname.substringBeforeLast('.', sname).lowercase(Locale.US))
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+
+                for (obj in fileMap.values) {
+                    val isImg = obj.optBoolean("is_image", false)
+                    val stem = obj.optString("name").substringBeforeLast('.', "").lowercase(Locale.US)
+                    obj.put("has_sub", !isImg && stem.isNotEmpty() && subStems.contains(stem))
+                }
 
                 val sortedDirs = dirMap.values.sortedBy { it.optString("name").lowercase(Locale.US) }
                 val sortedFiles = fileMap.values.sortedBy { it.optString("name").lowercase(Locale.US) }

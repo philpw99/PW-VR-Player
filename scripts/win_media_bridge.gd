@@ -141,6 +141,7 @@ static func list_local_directory(dir_path: String) -> Dictionary:
 	da.include_navigational = false
 	var dirs: Array = []
 	var vids: Array = []
+	var sub_stems: Dictionary = {}
 	da.list_dir_begin()
 	var fname := da.get_next()
 	while not fname.is_empty():
@@ -154,6 +155,8 @@ static func list_local_directory(dir_path: String) -> Dictionary:
 					"is_dir": true,
 					"size": 0
 				})
+			elif _is_sub_file(fname):
+				sub_stems[fname.get_basename().to_lower()] = true
 			elif _is_media_file(fname):
 				vids.append({
 					"name": fname,
@@ -164,6 +167,8 @@ static func list_local_directory(dir_path: String) -> Dictionary:
 				})
 		fname = da.get_next()
 	da.list_dir_end()
+	for v in vids:
+		v["has_sub"] = (not bool(v["is_image"])) and sub_stems.has(str(v["name"]).get_basename().to_lower())
 	dirs.sort_custom(func(a, b): return str(a["name"]).to_lower() < str(b["name"]).to_lower())
 	vids.sort_custom(func(a, b): return str(a["name"]).to_lower() < str(b["name"]).to_lower())
 	var all_items: Array = []
@@ -413,6 +418,7 @@ static func smb_list(server_input: String, username: String, password: String, s
 
 	var dirs: Array = []
 	var vids: Array = []
+	var sub_stems: Dictionary = {}
 	da.list_dir_begin()
 	var fname := da.get_next()
 	while not fname.is_empty():
@@ -420,11 +426,15 @@ static func smb_list(server_input: String, username: String, password: String, s
 			var child_rel := fname if rel.is_empty() else (rel + "/" + fname)
 			if da.current_is_dir():
 				dirs.append({"name": fname, "share": share, "path": child_rel, "is_dir": true, "size": 0})
+			elif _is_sub_file(fname):
+				sub_stems[fname.get_basename().to_lower()] = true
 			elif _is_media_file(fname):
 				var full_unc := build_unc_path(host, share, child_rel)
 				vids.append({"name": fname, "share": share, "path": child_rel, "is_dir": false, "is_image": is_image_file(fname), "size": _file_size_bytes(full_unc)})
 		fname = da.get_next()
 	da.list_dir_end()
+	for v in vids:
+		v["has_sub"] = (not bool(v["is_image"])) and sub_stems.has(str(v["name"]).get_basename().to_lower())
 	dirs.sort_custom(func(a, b): return str(a["name"]).to_lower() < str(b["name"]).to_lower())
 	vids.sort_custom(func(a, b): return str(a["name"]).to_lower() < str(b["name"]).to_lower())
 	var all_items: Array = []

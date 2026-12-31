@@ -34,10 +34,15 @@ var _video_h: int = 0
 var _video_codec: String = ""
 var _audio_codec: String = ""
 var _passthrough_btn: Button
+var _hand_tracking_btn: Button
+var _adjust_btn: Button
+var _kiosk_btn: Button
+var _pin_btn: Button
 var _close_video_btn: Button
 var _tab_bar_btns: Array[Button] = []
 var _pages: Array[Control] = []
 var _main_panel_bg: PanelContainer
+var _title_box: Control
 
 # WebView overlay widgets
 const MAX_WEB_URL_HISTORY := 5
@@ -79,9 +84,7 @@ var _sub_load_btn: Button
 var _sub_size_slider: HSlider
 var _sub_pos_slider: HSlider
 var _sub_pos_val_label: Label
-var _sub_color_btn: Button
-var _sub_color_panel: PanelContainer
-var _sub_color_option_btns: Dictionary = {}
+var _sub_color_btn: OptionButton
 var _sub_color_key: String = "white"
 var _sub_picker_panel: PanelContainer
 var _sub_picker_title_label: Label
@@ -237,6 +240,23 @@ var _emby_kb_letter_btns: Array[Button] = []
 var _emby_connected: bool = false
 var _emby_has_custom_status: bool = false
 
+# Help tab widgets
+var _help_btn_map_btn: Button
+var _help_key_map_btn: Button
+var _help_card_panel: PanelContainer
+var _help_card_title: Label
+var _help_scroll: ScrollContainer
+var _help_btn_map_box: VBoxContainer
+var _help_key_map_box: VBoxContainer
+var _help_active_view: int = 0 # 0 = none, 1 = button map, 2 = key map
+var _privacy_panel: PanelContainer
+var _privacy_scroll: ScrollContainer
+var _privacy_title_label: Label
+var _privacy_body_label: Label
+var _privacy_popup_mode: String = "" # "privacy" or "changelog"
+var _sub_badge_icon: ImageTexture = null
+var _sub_row_styles: Dictionary = {}
+
 func _ready() -> void:
 	_is_windows_local_browser = (OS.get_name() == "Windows")
 	_load_url_history()
@@ -313,11 +333,16 @@ func attach_controller(pc: PlayerController) -> void:
 	pc.dlna_servers_updated.connect(_on_dlna_servers_updated)
 	pc.dlna_browse_received.connect(_on_dlna_browse_received)
 	pc.environment_changed.connect(_on_environment_changed)
+	pc.hand_tracking_changed.connect(_on_hand_tracking_changed)
+	pc.adjustment_state_changed.connect(_on_adjustment_state_changed)
+	pc.last_played_changed.connect(func(_key: String): _refresh_all_last_played_highlights())
 	pc.settings_changed.connect(_on_settings_changed)
 	pc.player_controls_synced.connect(_sync_player_controls)
 	pc.language_changed.connect(set_language)
 	_on_settings_changed(pc.projection_mode, pc.get_active_sub_mode(), pc.stereo_mode, pc.swap_eyes)
 	_on_environment_changed(pc.passthrough_enabled)
+	_on_hand_tracking_changed(pc.hand_tracking_enabled)
+	_on_adjustment_state_changed(pc.is_adjustment_open())
 	_show_images = pc.show_images
 	for sib in _show_image_btns:
 		if is_instance_valid(sib):
@@ -422,6 +447,7 @@ func _build_theme() -> void:
 	th.set_color("font_hover_color", "Button", Color(1.0, 1.0, 1.0))
 	th.set_color("font_pressed_color", "Button", Color(1.0, 1.0, 1.0))
 	th.set_color("font_disabled_color", "Button", Color(0.46, 0.51, 0.60, 0.78))
+	th.set_color("icon_disabled_color", "Button", Color(0.45, 0.49, 0.56, 0.48))
 
 	th.set_stylebox("normal", "OptionButton", btn_norm)
 	th.set_stylebox("hover", "OptionButton", btn_hover)
@@ -518,6 +544,7 @@ func _build_ui() -> void:
 	var title_box := VBoxContainer.new()
 	title_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title_box)
+	_title_box = title_box
 
 	var app_row := HBoxContainer.new()
 	app_row.add_theme_constant_override("separation", 10)
@@ -525,15 +552,17 @@ func _build_ui() -> void:
 
 	var brand := Label.new()
 	brand.text = "PW VR PLAYER"
-	brand.add_theme_font_size_override("font_size", 16)
+	brand.add_theme_font_size_override("font_size", 22)
 	brand.add_theme_color_override("font_color", Color(0.35, 0.80, 1.0))
 	app_row.add_child(brand)
 
-	_res_label = Label.new()
-	_res_label.text = _tr("ready")
-	_res_label.add_theme_font_size_override("font_size", 15)
-	_res_label.add_theme_color_override("font_color", Color(0.65, 0.72, 0.85))
-	app_row.add_child(_res_label)
+	var app_ver := str(ProjectSettings.get_setting("application/config/version", "1.5.0")).strip_edges()
+	var ver_lbl := Label.new()
+	ver_lbl.text = "v" + app_ver if not app_ver.begins_with("v") else app_ver
+	ver_lbl.size_flags_vertical = Control.SIZE_SHRINK_END
+	ver_lbl.add_theme_font_size_override("font_size", 15)
+	ver_lbl.add_theme_color_override("font_color", Color(0.62, 0.75, 0.90))
+	app_row.add_child(ver_lbl)
 
 	_title_label = Label.new()
 	_title_label.text = _tr("no_video")
@@ -541,20 +570,18 @@ func _build_ui() -> void:
 	_title_label.clip_text = true
 	title_box.add_child(_title_label)
 
-	_passthrough_btn = Button.new()
-	_passthrough_btn.text = _tr("passthrough_on")
-	_passthrough_btn.toggle_mode = true
-	_passthrough_btn.pressed.connect(func(): if controller: controller.toggle_passthrough())
-	header.add_child(_passthrough_btn)
-
 	_close_video_btn = Button.new()
 	_bind_tr(_close_video_btn, "close_video")
+	_close_video_btn.icon = _make_close_media_icon()
+	_close_video_btn.add_theme_constant_override("h_separation", 8)
 	_close_video_btn.pressed.connect(func(): if controller: controller.close_video())
 	header.add_child(_close_video_btn)
 	_refresh_close_video_btn()
 
 	var recenter_btn := Button.new()
 	_bind_tr(recenter_btn, "recenter")
+	recenter_btn.icon = _make_recenter_icon()
+	recenter_btn.add_theme_constant_override("h_separation", 8)
 	recenter_btn.pressed.connect(func(): if controller: controller.recenter_video())
 	header.add_child(recenter_btn)
 
@@ -643,7 +670,7 @@ func _build_ui() -> void:
 	tab_active.content_margin_bottom = 11
 	tab_active.expand_margin_bottom = 2.0
 
-	var tab_keys := ["tab_player", "tab_network", "tab_local", "tab_stream"]
+	var tab_keys := ["tab_player", "tab_network", "tab_local", "tab_stream", "tab_help"]
 	for i in range(tab_keys.size()):
 		var b := Button.new()
 		_bind_tr(b, tab_keys[i])
@@ -729,6 +756,7 @@ func _build_ui() -> void:
 	_pages.append(_build_network_page(page_stack))
 	_pages.append(_build_library_page(page_stack))
 	_pages.append(_build_stream_page(page_stack))
+	_pages.append(_build_help_page(page_stack))
 
 	# --- FOOTER STATUS & FPS ---
 	var footer := HBoxContainer.new()
@@ -742,6 +770,18 @@ func _build_ui() -> void:
 	_status_label.add_theme_color_override("font_color", Color(0.62, 0.72, 0.85))
 	_status_label.clip_text = true
 	footer.add_child(_status_label)
+
+	_res_label = Label.new()
+	_res_label.text = _tr("ready")
+	_res_label.add_theme_font_size_override("font_size", 16)
+	_res_label.add_theme_color_override("font_color", Color(0.75, 0.85, 0.96))
+	footer.add_child(_res_label)
+
+	var res_sep := Label.new()
+	res_sep.text = "•"
+	res_sep.add_theme_font_size_override("font_size", 16)
+	res_sep.add_theme_color_override("font_color", Color(0.45, 0.55, 0.68))
+	footer.add_child(res_sep)
 
 	var bat_box := HBoxContainer.new()
 	bat_box.add_theme_constant_override("separation", 6)
@@ -978,10 +1018,15 @@ func _build_player_page(parent: Control) -> Control:
 		proj_mode_row.add_child(sb)
 		_sub_mode_btns.append(sb)
 
+	var pm_spacer := Control.new()
+	pm_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pm_spacer.custom_minimum_size = Vector2(24, 0)
+	proj_mode_row.add_child(pm_spacer)
+
 	_alpha_pack_btn = Button.new()
 	_bind_tr(_alpha_pack_btn, "alpha_pack")
 	_alpha_pack_btn.toggle_mode = true
-	_alpha_pack_btn.visible = (OS.get_name() != "Windows")
+	_alpha_pack_btn.visible = false
 	_alpha_pack_btn.custom_minimum_size = Vector2(126, 42)
 	_alpha_pack_btn.add_theme_font_size_override("font_size", 18)
 	_alpha_pack_btn.toggled.connect(func(on: bool):
@@ -989,10 +1034,6 @@ func _build_player_page(parent: Control) -> Control:
 			controller.set_alpha_pack(on)
 	)
 	proj_mode_row.add_child(_alpha_pack_btn)
-
-	var pm_spacer := Control.new()
-	pm_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	proj_mode_row.add_child(pm_spacer)
 
 	# Stereo mode row (compact buttons sized to fit their labels)
 	var stereo_row := HBoxContainer.new()
@@ -1111,15 +1152,26 @@ func _build_player_page(parent: Control) -> Control:
 	_update_sub_pos_label(PlayerController.SUBTITLE_DEFAULT_DEG)
 	sub_row.add_child(_sub_pos_val_label)
 
-	_sub_color_btn = Button.new()
-	_bind_tr(_sub_color_btn, "sub_color")
+	_sub_color_btn = OptionButton.new()
 	_sub_color_btn.focus_mode = Control.FOCUS_NONE
-	_sub_color_btn.custom_minimum_size = Vector2(104, 42)
+	_sub_color_btn.clip_text = true
+	_sub_color_btn.custom_minimum_size = Vector2(146, 42)
 	_sub_color_btn.add_theme_font_size_override("font_size", 18)
 	_sub_color_btn.add_theme_constant_override("h_separation", 8)
-	_sub_color_btn.icon = _make_color_swatch_icon(Color.WHITE, 16)
-	_sub_color_btn.pressed.connect(_toggle_subtitle_color_picker)
+	var color_order := PlayerController.SUBTITLE_COLOR_ORDER
+	for idx in range(color_order.size()):
+		var ckey: String = color_order[idx]
+		var col: Color = PlayerController.SUBTITLE_COLORS[ckey]
+		_sub_color_btn.add_icon_item(_make_color_swatch_icon(col, 18), _tr("color_" + ckey), idx)
+	_sub_color_btn.item_selected.connect(func(idx: int):
+		if idx >= 0 and idx < color_order.size():
+			var ckey: String = color_order[idx]
+			_on_subtitle_color_changed(ckey)
+			if controller:
+				controller.set_subtitle_color(ckey)
+	)
 	sub_row.add_child(_sub_color_btn)
+	_on_subtitle_color_changed(_sub_color_key)
 
 	# Sound Track row (always visible whether 1 track or multiple)
 	var audio_row := HBoxContainer.new()
@@ -1229,6 +1281,71 @@ func _build_player_page(parent: Control) -> Control:
 	screen_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	screen_row.add_child(screen_spacer)
 
+	# Passthrough toggle row directly under the Flat Only "Full" button
+	var pt_row := HBoxContainer.new()
+	pt_row.add_theme_constant_override("separation", 10)
+	page.add_child(pt_row)
+
+	var pt_indent := Control.new()
+	pt_indent.custom_minimum_size = Vector2(128, 0)
+	pt_row.add_child(pt_indent)
+
+	_passthrough_btn = Button.new()
+	_passthrough_btn.text = _tr("passthrough_on")
+	_passthrough_btn.toggle_mode = true
+	_passthrough_btn.custom_minimum_size = Vector2(154, 40)
+	_passthrough_btn.add_theme_font_size_override("font_size", 18)
+	_passthrough_btn.pressed.connect(func(): if controller: controller.toggle_passthrough())
+	pt_row.add_child(_passthrough_btn)
+
+	_hand_tracking_btn = Button.new()
+	_hand_tracking_btn.text = _tr("hand_tracking_off")
+	_hand_tracking_btn.toggle_mode = true
+	_hand_tracking_btn.visible = (OS.get_name() != "Windows")
+	_hand_tracking_btn.custom_minimum_size = Vector2(204, 40)
+	_hand_tracking_btn.add_theme_font_size_override("font_size", 18)
+	_hand_tracking_btn.toggled.connect(func(on: bool):
+		_hand_tracking_btn.text = _tr("hand_tracking_on") if on else _tr("hand_tracking_off")
+		if controller:
+			controller.set_hand_tracking_enabled(on)
+	)
+	pt_row.add_child(_hand_tracking_btn)
+
+	_adjust_btn = Button.new()
+	_bind_tr(_adjust_btn, "adjustment")
+	_adjust_btn.toggle_mode = true
+	_adjust_btn.custom_minimum_size = Vector2(154, 40)
+	_adjust_btn.add_theme_font_size_override("font_size", 18)
+	_adjust_btn.toggled.connect(func(on: bool):
+		if controller:
+			controller.set_adjustment_open(on)
+	)
+	pt_row.add_child(_adjust_btn)
+
+	var pt_spacer := Control.new()
+	pt_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pt_row.add_child(pt_spacer)
+
+	_kiosk_btn = Button.new()
+	_bind_tr(_kiosk_btn, "kiosk")
+	_kiosk_btn.custom_minimum_size = Vector2(126, 40)
+	_kiosk_btn.add_theme_font_size_override("font_size", 18)
+	_kiosk_btn.pressed.connect(func():
+		if controller:
+			controller.request_enter_kiosk()
+	)
+	pt_row.add_child(_kiosk_btn)
+
+	_pin_btn = Button.new()
+	_bind_tr(_pin_btn, "pin")
+	_pin_btn.custom_minimum_size = Vector2(96, 40)
+	_pin_btn.add_theme_font_size_override("font_size", 18)
+	_pin_btn.pressed.connect(func():
+		if controller:
+			controller.request_change_pin()
+	)
+	pt_row.add_child(_pin_btn)
+
 	# Push Language selector to the lower-right corner of the Player tab
 	var bottom_spacer := Control.new()
 	bottom_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -1266,81 +1383,6 @@ func _build_player_page(parent: Control) -> Control:
 			set_language(code)
 	)
 	lang_row.add_child(_lang_dropdown)
-
-	# Floating Subtitle Color Picker overlay (7 preset colors)
-	_sub_color_panel = PanelContainer.new()
-	_sub_color_panel.visible = false
-	_sub_color_panel.anchor_left = 0.22
-	_sub_color_panel.anchor_right = 0.78
-	_sub_color_panel.anchor_top = 0.22
-	_sub_color_panel.anchor_bottom = 0.61
-	var sc_style := StyleBoxFlat.new()
-	sc_style.bg_color = Color(0.07, 0.10, 0.16, 0.98)
-	sc_style.corner_radius_top_left = 14
-	sc_style.corner_radius_top_right = 14
-	sc_style.corner_radius_bottom_left = 14
-	sc_style.corner_radius_bottom_right = 14
-	sc_style.border_width_top = 2
-	sc_style.border_width_bottom = 2
-	sc_style.border_width_left = 2
-	sc_style.border_width_right = 2
-	sc_style.border_color = Color(0.35, 0.72, 1.0, 0.85)
-	sc_style.content_margin_left = 18
-	sc_style.content_margin_right = 18
-	sc_style.content_margin_top = 14
-	sc_style.content_margin_bottom = 16
-	_sub_color_panel.add_theme_stylebox_override("panel", sc_style)
-	page_root.add_child(_sub_color_panel)
-
-	var sc_vbox := VBoxContainer.new()
-	sc_vbox.add_theme_constant_override("separation", 14)
-	_sub_color_panel.add_child(sc_vbox)
-
-	var sc_hdr := HBoxContainer.new()
-	sc_hdr.add_theme_constant_override("separation", 10)
-	sc_vbox.add_child(sc_hdr)
-
-	var sc_title := Label.new()
-	_bind_tr(sc_title, "sub_color_title")
-	sc_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sc_title.add_theme_font_size_override("font_size", 20)
-	sc_title.add_theme_color_override("font_color", Color(0.55, 0.82, 1.0))
-	sc_hdr.add_child(sc_title)
-
-	var sc_close_btn := Button.new()
-	_bind_tr(sc_close_btn, "close")
-	sc_close_btn.custom_minimum_size = Vector2(100, 38)
-	sc_close_btn.pressed.connect(_close_subtitle_color_picker)
-	sc_hdr.add_child(sc_close_btn)
-
-	var sc_grid := GridContainer.new()
-	sc_grid.columns = 4
-	sc_grid.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	sc_grid.add_theme_constant_override("h_separation", 12)
-	sc_grid.add_theme_constant_override("v_separation", 12)
-	sc_vbox.add_child(sc_grid)
-
-	_sub_color_option_btns.clear()
-	for ckey: String in PlayerController.SUBTITLE_COLOR_ORDER:
-		var col: Color = PlayerController.SUBTITLE_COLORS[ckey]
-		var cb := Button.new()
-		_bind_tr(cb, "color_" + ckey)
-		cb.toggle_mode = true
-		cb.focus_mode = Control.FOCUS_NONE
-		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		cb.custom_minimum_size = Vector2(0, 52)
-		cb.add_theme_font_size_override("font_size", 18)
-		cb.add_theme_constant_override("h_separation", 10)
-		cb.icon = _make_color_swatch_icon(col, 20)
-		cb.pressed.connect(func():
-			_on_subtitle_color_changed(ckey)
-			if controller:
-				controller.set_subtitle_color(ckey)
-			_close_subtitle_color_picker()
-		)
-		sc_grid.add_child(cb)
-		_sub_color_option_btns[ckey] = cb
-	_on_subtitle_color_changed(_sub_color_key)
 
 	# Floating SMB subtitle file picker overlay
 	_sub_picker_panel = PanelContainer.new()
@@ -1543,30 +1585,33 @@ func _make_color_swatch_icon(col: Color, sz: int = 16) -> ImageTexture:
 				img.set_pixel(x, y, col)
 	return ImageTexture.create_from_image(img)
 
-func _toggle_subtitle_color_picker() -> void:
-	if _sub_color_panel == null:
-		return
-	var will_open := not _sub_color_panel.visible
-	if will_open:
-		_close_subtitle_picker()
-	_sub_color_panel.visible = will_open
+func is_point_on_title_bar(vp_pos: Vector2) -> bool:
+	if _main_panel_bg == null or not _main_panel_bg.visible:
+		return false
+	if _title_box == null or not _title_box.is_visible_in_tree():
+		return false
+	var r := _title_box.get_global_rect()
+	return vp_pos.x >= 0.0 and vp_pos.x <= r.end.x and vp_pos.y >= 0.0 and vp_pos.y <= r.end.y + 4.0
+
+func _on_adjustment_state_changed(is_open: bool) -> void:
+	if _adjust_btn:
+		_adjust_btn.set_pressed_no_signal(is_open)
 
 func _close_subtitle_color_picker() -> void:
-	if _sub_color_panel:
-		_sub_color_panel.visible = false
+	if _sub_color_btn:
+		var pop := _sub_color_btn.get_popup()
+		if pop and pop.visible:
+			pop.hide()
 
 func _on_subtitle_color_changed(color_key: String) -> void:
 	var norm := color_key.to_lower()
 	if not PlayerController.SUBTITLE_COLORS.has(norm):
 		norm = "white"
 	_sub_color_key = norm
-	var col: Color = PlayerController.SUBTITLE_COLORS[norm]
 	if _sub_color_btn:
-		_sub_color_btn.icon = _make_color_swatch_icon(col, 16)
-	for k in _sub_color_option_btns:
-		var b: Button = _sub_color_option_btns[k]
-		if b:
-			b.set_pressed_no_signal(k == norm)
+		var idx := PlayerController.SUBTITLE_COLOR_ORDER.find(norm)
+		if idx >= 0 and _sub_color_btn.selected != idx:
+			_sub_color_btn.select(idx)
 
 func _on_smb_sub_list_received(result: Dictionary) -> void:
 	if _sub_picker_list == null or _sub_picker_panel == null or not _sub_picker_panel.visible:
@@ -1905,7 +1950,9 @@ func _build_dlna_panel(parent: Control) -> Control:
 
 	_dlna_up_btn = Button.new()
 	_bind_tr(_dlna_up_btn, "smb_up")
-	_dlna_up_btn.custom_minimum_size = Vector2(96, 38)
+	_dlna_up_btn.icon = _make_folder_up_icon()
+	_dlna_up_btn.add_theme_constant_override("h_separation", 8)
+	_dlna_up_btn.custom_minimum_size = Vector2(106, 38)
 	_dlna_up_btn.disabled = true
 	_dlna_up_btn.pressed.connect(_dlna_go_up)
 	list_hdr.add_child(_dlna_up_btn)
@@ -2123,6 +2170,13 @@ func _render_dlna_file_list(items: Array, target_scroll: int) -> void:
 				meta_parts.append(dur_str)
 			var meta_suffix := ("  (%s)" % " • ".join(meta_parts)) if not meta_parts.is_empty() else ""
 			row_btn.text = "%s  %s%s" % ["🖼️" if is_img else "🎬", item_name, meta_suffix]
+			var has_sub := (not is_img) and (not sub_url.is_empty() or bool(d.get("has_sub", false)))
+			if has_sub:
+				_attach_subtitle_badge(row_btn)
+			if not is_img:
+				row_btn.set_meta("media_key", "dlna:" + media_url.strip_edges())
+				row_btn.set_meta("has_sub_badge", has_sub)
+				_apply_last_played_highlight(row_btn)
 			row_btn.pressed.connect(func():
 				if controller:
 					controller.set_folder_playlist(dlna_playlist, play_idx)
@@ -2290,7 +2344,9 @@ func _build_smb_panel(parent: Control) -> Control:
 
 	_smb_up_btn = Button.new()
 	_bind_tr(_smb_up_btn, "smb_up")
-	_smb_up_btn.custom_minimum_size = Vector2(96, 38)
+	_smb_up_btn.icon = _make_folder_up_icon()
+	_smb_up_btn.add_theme_constant_override("h_separation", 8)
+	_smb_up_btn.custom_minimum_size = Vector2(106, 38)
 	_smb_up_btn.disabled = true
 	_smb_up_btn.pressed.connect(_smb_go_up)
 	list_hdr.add_child(_smb_up_btn)
@@ -2702,6 +2758,14 @@ func _render_smb_file_list(items: Array, restore_target: int) -> void:
 			})
 			var size_str := ("%.0f KB" % (float(size_bytes) / 1024.0)) if size_bytes < 1048576 else ("%.1f MB" % (float(size_bytes) / 1048576.0))
 			row_btn.text = "%s  %s  (%s)" % ["🖼️" if is_img else "🎬", item_name, size_str]
+			var has_sub := (not is_img) and bool(d.get("has_sub", false))
+			if has_sub:
+				_attach_subtitle_badge(row_btn)
+			if not is_img:
+				var norm_rel := item_path.replace("\\", "/")
+				row_btn.set_meta("media_key", "smb:" + smb_srv_for_list.strip_edges().to_lower() + "/" + item_share + "/" + norm_rel)
+				row_btn.set_meta("has_sub_badge", has_sub)
+				_apply_last_played_highlight(row_btn)
 			row_btn.pressed.connect(func():
 				_record_current_smb_scroll(true)
 				if controller:
@@ -2758,7 +2822,9 @@ func _build_library_page(parent: Control) -> Control:
 
 	_win_local_up_btn = Button.new()
 	_bind_tr(_win_local_up_btn, "smb_up")
-	_win_local_up_btn.custom_minimum_size = Vector2(96, 38)
+	_win_local_up_btn.icon = _make_folder_up_icon()
+	_win_local_up_btn.add_theme_constant_override("h_separation", 8)
+	_win_local_up_btn.custom_minimum_size = Vector2(106, 38)
 	_win_local_up_btn.disabled = true
 	_win_local_up_btn.pressed.connect(_win_local_go_up)
 	list_hdr.add_child(_win_local_up_btn)
@@ -2818,21 +2884,26 @@ func _build_win_local_browser_page(parent: Control) -> Control:
 	# --- Left Column: Windows Drive List ---
 	var left_col := VBoxContainer.new()
 	left_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	left_col.size_flags_stretch_ratio = 0.26
+	left_col.size_flags_stretch_ratio = 0.09
+	left_col.custom_minimum_size = Vector2(108, 0)
 	left_col.add_theme_constant_override("separation", 8)
 	cols.add_child(left_col)
 
 	var drv_lbl := Label.new()
 	_bind_tr(drv_lbl, "local_drives_title")
+	drv_lbl.clip_text = true
 	drv_lbl.add_theme_font_size_override("font_size", 18)
 	drv_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
 	drv_lbl.custom_minimum_size = Vector2(0, 38)
 	drv_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	left_col.add_child(drv_lbl)
 
+	var drv_box_style := box_style.duplicate() as StyleBoxFlat
+	drv_box_style.content_margin_left = 6
+	drv_box_style.content_margin_right = 6
 	var drv_panel := PanelContainer.new()
 	drv_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	drv_panel.add_theme_stylebox_override("panel", box_style)
+	drv_panel.add_theme_stylebox_override("panel", drv_box_style)
 	left_col.add_child(drv_panel)
 
 	_win_drive_scroll = ScrollContainer.new()
@@ -2848,7 +2919,7 @@ func _build_win_local_browser_page(parent: Control) -> Control:
 	# --- Right Column: Folder / File List + UP ---
 	var right_col := VBoxContainer.new()
 	right_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	right_col.size_flags_stretch_ratio = 0.74
+	right_col.size_flags_stretch_ratio = 0.91
 	right_col.add_theme_constant_override("separation", 8)
 	cols.add_child(right_col)
 
@@ -2864,7 +2935,9 @@ func _build_win_local_browser_page(parent: Control) -> Control:
 
 	_win_local_up_btn = Button.new()
 	_bind_tr(_win_local_up_btn, "smb_up")
-	_win_local_up_btn.custom_minimum_size = Vector2(96, 38)
+	_win_local_up_btn.icon = _make_folder_up_icon()
+	_win_local_up_btn.add_theme_constant_override("h_separation", 8)
+	_win_local_up_btn.custom_minimum_size = Vector2(106, 38)
 	_win_local_up_btn.disabled = true
 	_win_local_up_btn.pressed.connect(_win_local_go_up)
 	list_hdr.add_child(_win_local_up_btn)
@@ -2959,8 +3032,11 @@ func _refresh_win_drive_list() -> void:
 		var dname: String = str(entry.get("name", ""))
 		var dpath: String = str(entry.get("path", ""))
 		var b := Button.new()
-		b.text = "💾  %s" % dname
-		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.text = dname
+		b.icon = _make_hdd_icon()
+		b.add_theme_constant_override("h_separation", 8)
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.clip_text = true
 		b.custom_minimum_size = Vector2(0, 48)
 		b.toggle_mode = true
 		b.button_pressed = (not active_prefix.is_empty() and dpath.to_lower() == active_prefix)
@@ -3098,6 +3174,14 @@ func _render_win_local_file_list(items: Array, restore_target: int) -> void:
 			})
 			var size_str := ("%.0f KB" % (float(size_bytes) / 1024.0)) if size_bytes < 1048576 else ("%.1f MB" % (float(size_bytes) / 1048576.0))
 			row_btn.text = "%s  %s  (%s)" % ["🖼️" if is_img else "🎬", item_name, size_str]
+			var has_sub := (not is_img) and bool(d.get("has_sub", false))
+			if has_sub:
+				_attach_subtitle_badge(row_btn)
+			if not is_img:
+				var target_p := item_file_path if not item_file_path.is_empty() else item_uri
+				row_btn.set_meta("media_key", "local:" + target_p.strip_edges())
+				row_btn.set_meta("has_sub_badge", has_sub)
+				_apply_last_played_highlight(row_btn)
 			row_btn.pressed.connect(func():
 				_record_current_win_local_scroll(true)
 				if controller:
@@ -4120,6 +4204,7 @@ func _select_tab(index: int) -> void:
 	_close_emby_keyboard()
 	_close_subtitle_picker()
 	_close_subtitle_color_picker()
+	_close_privacy_claim()
 	for i in range(_pages.size()):
 		var is_active := (i == index)
 		_pages[i].visible = is_active
@@ -4146,8 +4231,10 @@ func handle_stick_scroll(hover_pos: Vector2, hovering_ui: bool, scroll_delta_px:
 	var target: ScrollContainer = null
 	if _sub_picker_panel and _sub_picker_panel.visible and _sub_picker_scroll:
 		target = _sub_picker_scroll
+	elif _privacy_panel and _privacy_panel.visible and _privacy_scroll:
+		target = _privacy_scroll
 	elif hovering_ui:
-		for sc in [_smb_file_scroll, _smb_prev_scroll, _dlna_file_scroll, _dlna_server_scroll, _jf_activity_scroll, _emby_activity_scroll, _lib_scroll, _win_drive_scroll]:
+		for sc in [_smb_file_scroll, _smb_prev_scroll, _dlna_file_scroll, _dlna_server_scroll, _jf_activity_scroll, _emby_activity_scroll, _lib_scroll, _win_drive_scroll, _help_scroll]:
 			if sc and sc.is_visible_in_tree() and sc.get_global_rect().has_point(hover_pos):
 				target = sc
 				break
@@ -4168,6 +4255,8 @@ func handle_stick_scroll(hover_pos: Vector2, hovering_ui: bool, scroll_delta_px:
 			target = _win_drive_scroll
 		elif _smb_prev_scroll and _smb_prev_scroll.is_visible_in_tree():
 			target = _smb_prev_scroll
+		elif _help_scroll and _help_scroll.is_visible_in_tree():
+			target = _help_scroll
 	if target == null:
 		return
 
@@ -4212,9 +4301,9 @@ func _refresh_media_badge() -> void:
 func _refresh_close_video_btn() -> void:
 	if _close_video_btn == null:
 		return
-	var has_vid := _has_loaded_title or (controller != null and controller._has_video_loaded)
+	var has_vid := controller._has_video_loaded if controller != null else _has_loaded_title
 	_close_video_btn.disabled = not has_vid
-	_close_video_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if has_vid else Color(0.55, 0.58, 0.64, 0.72)
+	_close_video_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if has_vid else Color(0.55, 0.58, 0.64, 0.58)
 
 func _on_video_info_updated(title: String, w: int, h: int) -> void:
 	_has_loaded_title = not title.is_empty()
@@ -4260,6 +4349,11 @@ func _on_environment_changed(passthrough_on: bool) -> void:
 	_passthrough_btn.set_pressed_no_signal(passthrough_on)
 	_passthrough_btn.text = _tr("passthrough_on") if passthrough_on else _tr("passthrough_off")
 
+func _on_hand_tracking_changed(enabled: bool) -> void:
+	if _hand_tracking_btn:
+		_hand_tracking_btn.set_pressed_no_signal(enabled)
+		_hand_tracking_btn.text = _tr("hand_tracking_on") if enabled else _tr("hand_tracking_off")
+
 func _on_settings_changed(proj: int, sub_mode: int, stereo: int, swap: bool) -> void:
 	_last_proj = proj
 	_last_sub_mode = sub_mode
@@ -4297,8 +4391,14 @@ func _on_settings_changed(proj: int, sub_mode: int, stereo: int, swap: bool) -> 
 	for i in range(_stereo_btns.size()):
 		_stereo_btns[i].set_pressed_no_signal(i == stereo)
 	_swap_btn.set_pressed_no_signal(swap)
-	if _alpha_pack_btn and controller:
-		_alpha_pack_btn.set_pressed_no_signal(controller.alpha_pack_enabled)
+	if _alpha_pack_btn:
+		_alpha_pack_btn.visible = (
+			OS.get_name() != "Windows"
+			and proj == PlayerController.ProjectionMode.VR180
+			and sub_mode == PlayerController.VR180SubMode.FISHEYE
+		)
+		if controller:
+			_alpha_pack_btn.set_pressed_no_signal(controller.alpha_pack_enabled)
 
 	# Grey out and disable Flat Only (Full/Half, Size) in VR180 / VR360 modes.
 	# Distance stays enabled in both Flat mode (screen distance) and Alpha-Pack mode (6DoF sphere radius).
@@ -4402,6 +4502,11 @@ func _on_media_list_received(items: Array) -> void:
 		if not folder.is_empty():
 			meta += "  •  " + folder
 		row_btn.text = "%s  %s\n%s" % ["🖼️" if is_img else "🎬", vname, meta]
+		if not is_img:
+			var target_p := vfile_path if not vfile_path.is_empty() else vpath
+			row_btn.set_meta("media_key", "local:" + target_p.strip_edges())
+			row_btn.set_meta("has_sub_badge", false)
+			_apply_last_played_highlight(row_btn)
 		row_btn.pressed.connect(func():
 			if controller:
 				controller.set_folder_playlist(folder_arr, folder_idx)
@@ -4925,6 +5030,226 @@ func _make_keyboard_icon() -> ImageTexture:
 		img.set_pixel(x, 14, fg)
 	return ImageTexture.create_from_image(img)
 
+func _make_subtitle_badge_icon() -> ImageTexture:
+	if _sub_badge_icon != null:
+		return _sub_badge_icon
+	var w := 28
+	var h := 20
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var fill := Color(0.12, 0.28, 0.42, 0.96)
+	var border := Color(0.45, 0.86, 1.0, 1.0)
+	var fg := Color(0.96, 0.99, 1.0, 1.0)
+	for y in range(h):
+		for x in range(w):
+			var corner := (x == 0 or x == w - 1) and (y == 0 or y == h - 1)
+			if corner:
+				continue
+			var edge := (x == 0 or x == w - 1 or y == 0 or y == h - 1)
+			img.set_pixel(x, y, border if edge else fill)
+	# Two crisp "C" glyphs ("CC") centered inside the badge (2px strokes).
+	for cx_off in [6, 16]:
+		for x in range(cx_off + 1, cx_off + 6):
+			img.set_pixel(x, 5, fg)
+			img.set_pixel(x, 6, fg)
+			img.set_pixel(x, 13, fg)
+			img.set_pixel(x, 14, fg)
+		for y in range(6, 14):
+			img.set_pixel(cx_off, y, fg)
+			img.set_pixel(cx_off + 1, y, fg)
+	_sub_badge_icon = ImageTexture.create_from_image(img)
+	return _sub_badge_icon
+
+func _attach_subtitle_badge(btn: Button) -> void:
+	if _sub_row_styles.is_empty() and theme != null:
+		for st_name in ["normal", "hover", "pressed", "focus"]:
+			var base := theme.get_stylebox(st_name, "Button")
+			if base is StyleBoxFlat:
+				var sb := base.duplicate() as StyleBoxFlat
+				sb.content_margin_right = 50.0
+				_sub_row_styles[st_name] = sb
+	for st_name in _sub_row_styles.keys():
+		btn.add_theme_stylebox_override(st_name, _sub_row_styles[st_name])
+	var badge := TextureRect.new()
+	badge.name = "SubtitleBadge"
+	badge.texture = _make_subtitle_badge_icon()
+	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge.expand_mode = TextureRect.EXPAND_KEEP_SIZE
+	badge.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+	badge.anchor_left = 1.0
+	badge.anchor_right = 1.0
+	badge.anchor_top = 0.5
+	badge.anchor_bottom = 0.5
+	badge.offset_left = -40.0
+	badge.offset_right = -12.0
+	badge.offset_top = -10.0
+	badge.offset_bottom = 10.0
+	btn.add_child(badge)
+
+func _get_last_played_row_styles(with_sub_margin: bool) -> Dictionary:
+	var styles: Dictionary = {}
+	if theme == null:
+		return styles
+	for st_name in ["normal", "hover", "pressed", "focus"]:
+		var base := theme.get_stylebox(st_name, "Button")
+		if base is StyleBoxFlat:
+			var sb := base.duplicate() as StyleBoxFlat
+			if st_name == "normal":
+				sb.bg_color = Color(0.14, 0.34, 0.56, 0.98)
+				sb.border_color = Color(0.42, 0.86, 1.0, 1.0)
+			elif st_name == "hover" or st_name == "focus":
+				sb.bg_color = Color(0.20, 0.44, 0.68, 1.0)
+				sb.border_color = Color(0.58, 0.94, 1.0, 1.0)
+			else:
+				sb.bg_color = Color(0.18, 0.52, 0.82, 1.0)
+				sb.border_color = Color(0.68, 0.96, 1.0, 1.0)
+			sb.border_width_left = 5
+			sb.border_width_top = 2
+			sb.border_width_right = 2
+			sb.border_width_bottom = 2
+			if with_sub_margin:
+				sb.content_margin_right = 50.0
+			styles[st_name] = sb
+	return styles
+
+func _apply_last_played_highlight(btn: Button) -> void:
+	if btn == null or not btn.has_meta("media_key"):
+		return
+	var row_key := str(btn.get_meta("media_key", "")).strip_edges()
+	var last_key := controller.get_last_played_media_key() if controller != null else ""
+	var is_last := (not row_key.is_empty()) and (not last_key.is_empty()) and (row_key == last_key)
+	var has_sub := bool(btn.get_meta("has_sub_badge", false))
+	btn.set_meta("is_last_played_highlighted", is_last)
+	if is_last:
+		var hl_styles := _get_last_played_row_styles(has_sub)
+		for st_name in hl_styles.keys():
+			btn.add_theme_stylebox_override(st_name, hl_styles[st_name])
+		btn.add_theme_color_override("font_color", Color(0.90, 0.98, 1.0))
+		btn.add_theme_color_override("font_hover_color", Color(1.0, 1.0, 1.0))
+	else:
+		btn.remove_theme_color_override("font_color")
+		btn.remove_theme_color_override("font_hover_color")
+		if has_sub and not _sub_row_styles.is_empty():
+			for st_name in _sub_row_styles.keys():
+				btn.add_theme_stylebox_override(st_name, _sub_row_styles[st_name])
+		else:
+			for st_name in ["normal", "hover", "pressed", "focus"]:
+				btn.remove_theme_stylebox_override(st_name)
+
+func _refresh_all_last_played_highlights() -> void:
+	for container in [_file_list, _smb_file_list, _dlna_file_list]:
+		if container == null:
+			continue
+		for child in container.get_children():
+			if child is Button and child.has_meta("media_key"):
+				_apply_last_played_highlight(child as Button)
+
+func _make_close_media_icon() -> ImageTexture:
+	var s := 28
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var cx := (s - 1) * 0.5
+	var cy := (s - 1) * 0.5
+	var r := 11.6
+	var ring_col := Color(0.95, 0.58, 0.60, 0.95)
+	var x_col := Color(1.0, 0.92, 0.93, 1.0)
+	for y in range(s):
+		for x in range(s):
+			var dx := float(x) - cx
+			var dy := float(y) - cy
+			var dist := sqrt(dx * dx + dy * dy)
+			var ring_a := clampf(1.55 - absf(dist - r), 0.0, 1.0)
+			var x_a := 0.0
+			if absf(dx) <= 6.2 and absf(dy) <= 6.2:
+				var d1 := absf(dx - dy) * 0.7071
+				var d2 := absf(dx + dy) * 0.7071
+				x_a = clampf(1.75 - minf(d1, d2), 0.0, 1.0)
+			if x_a > 0.01:
+				img.set_pixel(x, y, Color(x_col.r, x_col.g, x_col.b, x_col.a * x_a))
+			elif ring_a > 0.01:
+				img.set_pixel(x, y, Color(ring_col.r, ring_col.g, ring_col.b, ring_col.a * ring_a))
+	return ImageTexture.create_from_image(img)
+
+func _make_recenter_icon() -> ImageTexture:
+	var s := 28
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var cx := (s - 1) * 0.5
+	var cy := (s - 1) * 0.5
+	var r := 8.5
+	var col := Color(0.55, 0.88, 1.0, 1.0)
+	for y in range(s):
+		for x in range(s):
+			var dx := float(x) - cx
+			var dy := float(y) - cy
+			var dist := sqrt(dx * dx + dy * dy)
+			var a := 0.0
+			# Target ring
+			a = maxf(a, clampf(1.55 - absf(dist - r), 0.0, 1.0))
+			# Center dot
+			a = maxf(a, clampf(2.9 - dist, 0.0, 1.0))
+			# 4 cardinal crosshair ticks (from r-1.6 to r+4.0)
+			if absf(dx) < 1.45 and absf(dy) >= r - 1.6 and absf(dy) <= r + 4.0:
+				a = maxf(a, clampf(1.45 - absf(dx), 0.0, 1.0))
+			if absf(dy) < 1.45 and absf(dx) >= r - 1.6 and absf(dx) <= r + 4.0:
+				a = maxf(a, clampf(1.45 - absf(dy), 0.0, 1.0))
+			if a > 0.01:
+				img.set_pixel(x, y, Color(col.r, col.g, col.b, col.a * a))
+	return ImageTexture.create_from_image(img)
+
+func _make_hdd_icon() -> ImageTexture:
+	var w := 20
+	var h := 16
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var border := Color(0.84, 0.91, 1.0, 1.0)
+	var body_top := Color(0.28, 0.38, 0.52, 1.0)
+	var body_front := Color(0.14, 0.20, 0.30, 1.0)
+	var led := Color(0.34, 0.92, 0.70, 1.0)
+	# Rounded hard disk enclosure (x: 1..18, y: 2..13)
+	for y in range(2, 14):
+		for x in range(1, 19):
+			var corner := (x == 1 or x == 18) and (y == 2 or y == 13)
+			if corner:
+				continue
+			var edge := (x == 1 or x == 18 or y == 2 or y == 13)
+			if edge:
+				img.set_pixel(x, y, border)
+			elif y == 8:
+				img.set_pixel(x, y, border)
+			elif y < 8:
+				img.set_pixel(x, y, body_top)
+			else:
+				img.set_pixel(x, y, body_front)
+	# Drive bezel slot on the left & green-cyan status LED on the right
+	for x in range(4, 10):
+		img.set_pixel(x, 10, border)
+		img.set_pixel(x, 11, border)
+	for x in range(14, 16):
+		img.set_pixel(x, 10, led)
+		img.set_pixel(x, 11, led)
+	return ImageTexture.create_from_image(img)
+
+func _make_folder_up_icon() -> ImageTexture:
+	var s := 20
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var fg := Color(0.88, 0.95, 1.0, 1.0)
+	# Crisp "up one level" bent arrow (pointing up at x=8 with bottom-right tail).
+	for row in range(6):
+		var y := 2 + row
+		for x in range(8 - row, 9 + row):
+			img.set_pixel(x, y, fg)
+	for y in range(8, 17):
+		for x in range(7, 10):
+			img.set_pixel(x, y, fg)
+	for y in range(14, 17):
+		for x in range(7, 18):
+			img.set_pixel(x, y, fg)
+	# Soften bottom-left elbow corner by 1px for a clean rounded turn.
+	img.set_pixel(7, 16, Color(0, 0, 0, 0))
+	return ImageTexture.create_from_image(img)
+
 func _load_web_url_history() -> void:
 	_web_url_history.clear()
 	var cfg := ConfigFile.new()
@@ -4992,6 +5317,299 @@ func _refresh_web_history_ui() -> void:
 		)
 		_web_history_list.add_child(pick_btn)
 
+func _get_user_guide_url() -> String:
+	const BASE := "https://github.com/philpw99/PW-VR-Player/blob/main/docs/"
+	if OS.get_name() == "Windows":
+		return BASE + ("USER_GUIDE_WINDOWS_CN.md" if _lang == "zh" else "USER_GUIDE_WINDOWS.md")
+	return BASE + ("USER_GUIDE_QUEST3_CN.md" if _lang == "zh" else "USER_GUIDE_QUEST3.md")
+
+func _build_help_page(parent: Control) -> Control:
+	var help_root := Control.new()
+	help_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	parent.add_child(help_root)
+
+	var page := VBoxContainer.new()
+	page.set_anchors_preset(Control.PRESET_FULL_RECT)
+	page.add_theme_constant_override("separation", 10)
+	help_root.add_child(page)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	btn_row.add_theme_constant_override("separation", 14)
+	page.add_child(btn_row)
+
+	var guide_btn := Button.new()
+	_bind_tr(guide_btn, "help_user_guide")
+	guide_btn.custom_minimum_size = Vector2(210, 46)
+	guide_btn.add_theme_font_size_override("font_size", 20)
+	guide_btn.pressed.connect(func(): _open_webview_url(_get_user_guide_url()))
+	btn_row.add_child(guide_btn)
+
+	_help_btn_map_btn = Button.new()
+	_bind_tr(_help_btn_map_btn, "help_button_map")
+	_help_btn_map_btn.toggle_mode = true
+	_help_btn_map_btn.custom_minimum_size = Vector2(210, 46)
+	_help_btn_map_btn.add_theme_font_size_override("font_size", 20)
+	_help_btn_map_btn.pressed.connect(func(): _set_help_view(1))
+	btn_row.add_child(_help_btn_map_btn)
+
+	_help_key_map_btn = Button.new()
+	_bind_tr(_help_key_map_btn, "help_key_map")
+	_help_key_map_btn.toggle_mode = true
+	_help_key_map_btn.custom_minimum_size = Vector2(210, 46)
+	_help_key_map_btn.add_theme_font_size_override("font_size", 20)
+	_help_key_map_btn.pressed.connect(func(): _set_help_view(2))
+	btn_row.add_child(_help_key_map_btn)
+
+	var btn_row2 := HBoxContainer.new()
+	btn_row2.alignment = BoxContainer.ALIGNMENT_CENTER
+	btn_row2.add_theme_constant_override("separation", 14)
+	page.add_child(btn_row2)
+
+	var changelog_btn := Button.new()
+	_bind_tr(changelog_btn, "help_changelog")
+	changelog_btn.custom_minimum_size = Vector2(210, 44)
+	changelog_btn.add_theme_font_size_override("font_size", 19)
+	changelog_btn.pressed.connect(_open_changelog_popup)
+	btn_row2.add_child(changelog_btn)
+
+	var privacy_btn := Button.new()
+	_bind_tr(privacy_btn, "help_privacy_claim")
+	privacy_btn.custom_minimum_size = Vector2(210, 44)
+	privacy_btn.add_theme_font_size_override("font_size", 19)
+	privacy_btn.pressed.connect(_open_privacy_claim)
+	btn_row2.add_child(privacy_btn)
+
+	_help_card_panel = PanelContainer.new()
+	_help_card_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var card_style := StyleBoxFlat.new()
+	card_style.bg_color = Color(0.07, 0.10, 0.15, 0.96)
+	card_style.corner_radius_top_left = 12
+	card_style.corner_radius_top_right = 12
+	card_style.corner_radius_bottom_left = 12
+	card_style.corner_radius_bottom_right = 12
+	card_style.border_width_top = 1
+	card_style.border_width_bottom = 1
+	card_style.border_width_left = 1
+	card_style.border_width_right = 1
+	card_style.border_color = Color(0.28, 0.45, 0.68, 0.65)
+	card_style.content_margin_left = 18
+	card_style.content_margin_right = 18
+	card_style.content_margin_top = 12
+	card_style.content_margin_bottom = 12
+	_help_card_panel.add_theme_stylebox_override("panel", card_style)
+	page.add_child(_help_card_panel)
+
+	var card_vbox := VBoxContainer.new()
+	card_vbox.add_theme_constant_override("separation", 10)
+	_help_card_panel.add_child(card_vbox)
+
+	_help_card_title = Label.new()
+	_help_card_title.add_theme_font_size_override("font_size", 20)
+	_help_card_title.add_theme_color_override("font_color", Color(0.45, 0.82, 1.0))
+	card_vbox.add_child(_help_card_title)
+
+	_help_scroll = ScrollContainer.new()
+	_help_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_help_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	card_vbox.add_child(_help_scroll)
+
+	var scroll_stack := VBoxContainer.new()
+	scroll_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_help_scroll.add_child(scroll_stack)
+
+	_help_btn_map_box = _build_help_map_rows([
+		["bmap_trigger_k", "bmap_trigger_v"],
+		["bmap_ax_k", "bmap_ax_v"],
+		["bmap_by_k", "bmap_by_v"],
+		["bmap_grip_k", "bmap_grip_v"],
+		["bmap_stick_lr_k", "bmap_stick_lr_v"],
+		["bmap_stick_ud_k", "bmap_stick_ud_v"],
+		["bmap_lpinch_k", "bmap_lpinch_v"],
+		["bmap_bpinch_k", "bmap_bpinch_v"],
+	])
+	scroll_stack.add_child(_help_btn_map_box)
+
+	_help_key_map_box = _build_help_map_rows([
+		["kmap_space_k", "kmap_space_v"],
+		["kmap_lr_k", "kmap_lr_v"],
+		["kmap_prev_k", "kmap_prev_v"],
+		["kmap_next_k", "kmap_next_v"],
+		["kmap_ud_k", "kmap_ud_v"],
+		["kmap_home_k", "kmap_home_v"],
+		["kmap_esc_k", "kmap_esc_v"],
+		["kmap_r_k", "kmap_r_v"],
+		["kmap_h_k", "kmap_h_v"],
+		["kmap_p_k", "kmap_p_v"],
+	])
+	scroll_stack.add_child(_help_key_map_box)
+
+	# Small floating popup window for Privacy Claim
+	_privacy_panel = PanelContainer.new()
+	_privacy_panel.visible = false
+	_privacy_panel.anchor_left = 0.12
+	_privacy_panel.anchor_right = 0.88
+	_privacy_panel.anchor_top = 0.06
+	_privacy_panel.anchor_bottom = 0.94
+	var pp_style := StyleBoxFlat.new()
+	pp_style.bg_color = Color(0.065, 0.095, 0.15, 0.98)
+	pp_style.corner_radius_top_left = 14
+	pp_style.corner_radius_top_right = 14
+	pp_style.corner_radius_bottom_left = 14
+	pp_style.corner_radius_bottom_right = 14
+	pp_style.border_width_top = 2
+	pp_style.border_width_bottom = 2
+	pp_style.border_width_left = 2
+	pp_style.border_width_right = 2
+	pp_style.border_color = Color(0.35, 0.72, 1.0, 0.88)
+	pp_style.content_margin_left = 20
+	pp_style.content_margin_right = 20
+	pp_style.content_margin_top = 14
+	pp_style.content_margin_bottom = 16
+	_privacy_panel.add_theme_stylebox_override("panel", pp_style)
+	help_root.add_child(_privacy_panel)
+
+	var pp_vbox := VBoxContainer.new()
+	pp_vbox.add_theme_constant_override("separation", 12)
+	_privacy_panel.add_child(pp_vbox)
+
+	var pp_hdr := HBoxContainer.new()
+	pp_hdr.add_theme_constant_override("separation", 10)
+	pp_vbox.add_child(pp_hdr)
+
+	_privacy_title_label = Label.new()
+	_privacy_title_label.text = _tr("help_privacy_title")
+	_privacy_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_privacy_title_label.add_theme_font_size_override("font_size", 20)
+	_privacy_title_label.add_theme_color_override("font_color", Color(0.45, 0.82, 1.0))
+	pp_hdr.add_child(_privacy_title_label)
+
+	var pp_close := Button.new()
+	_bind_tr(pp_close, "close")
+	pp_close.custom_minimum_size = Vector2(104, 38)
+	pp_close.pressed.connect(_close_privacy_claim)
+	pp_hdr.add_child(pp_close)
+
+	_privacy_scroll = ScrollContainer.new()
+	_privacy_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_privacy_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	pp_vbox.add_child(_privacy_scroll)
+
+	_privacy_body_label = Label.new()
+	_privacy_body_label.text = _tr("help_privacy_body")
+	_privacy_body_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_privacy_body_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_privacy_body_label.add_theme_font_size_override("font_size", 17)
+	_privacy_body_label.add_theme_color_override("font_color", Color(0.86, 0.91, 0.98))
+	_privacy_scroll.add_child(_privacy_body_label)
+
+	_set_help_view(2 if OS.get_name() == "Windows" else 1)
+	return help_root
+
+func _open_changelog_popup() -> void:
+	_privacy_popup_mode = "changelog"
+	if _privacy_title_label:
+		_privacy_title_label.text = _tr("help_changelog_title")
+	if _privacy_body_label:
+		var txt := FileAccess.get_file_as_string("res://Changelog.txt").strip_edges()
+		_privacy_body_label.text = txt if not txt.is_empty() else "Changelog.txt not found."
+	if _privacy_panel:
+		_privacy_panel.visible = true
+	if _privacy_scroll:
+		_privacy_scroll.scroll_vertical = 0
+
+func _open_privacy_claim() -> void:
+	_privacy_popup_mode = "privacy"
+	if _privacy_title_label:
+		_privacy_title_label.text = _tr("help_privacy_title")
+	if _privacy_body_label:
+		_privacy_body_label.text = _tr("help_privacy_body")
+	if _privacy_panel:
+		_privacy_panel.visible = true
+	if _privacy_scroll:
+		_privacy_scroll.scroll_vertical = 0
+
+func _close_privacy_claim() -> void:
+	_privacy_popup_mode = ""
+	if _privacy_panel:
+		_privacy_panel.visible = false
+
+func _build_help_map_rows(pairs: Array) -> VBoxContainer:
+	var box := VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", 7)
+
+	var pill_style := StyleBoxFlat.new()
+	pill_style.bg_color = Color(0.14, 0.20, 0.30, 0.96)
+	pill_style.corner_radius_top_left = 8
+	pill_style.corner_radius_top_right = 8
+	pill_style.corner_radius_bottom_left = 8
+	pill_style.corner_radius_bottom_right = 8
+	pill_style.border_width_top = 1
+	pill_style.border_width_bottom = 1
+	pill_style.border_width_left = 1
+	pill_style.border_width_right = 1
+	pill_style.border_color = Color(0.34, 0.62, 0.88, 0.72)
+	pill_style.content_margin_left = 12
+	pill_style.content_margin_right = 12
+	pill_style.content_margin_top = 5
+	pill_style.content_margin_bottom = 5
+
+	for pair in pairs:
+		var row := HBoxContainer.new()
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_theme_constant_override("separation", 16)
+		box.add_child(row)
+
+		var pill := PanelContainer.new()
+		pill.custom_minimum_size = Vector2(236, 34)
+		pill.add_theme_stylebox_override("panel", pill_style)
+		row.add_child(pill)
+
+		var k_lbl := Label.new()
+		_bind_tr(k_lbl, str(pair[0]))
+		k_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		k_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		k_lbl.add_theme_font_size_override("font_size", 17)
+		k_lbl.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0))
+		pill.add_child(k_lbl)
+
+		var v_lbl := Label.new()
+		_bind_tr(v_lbl, str(pair[1]))
+		v_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		v_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		v_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		v_lbl.add_theme_font_size_override("font_size", 17)
+		v_lbl.add_theme_color_override("font_color", Color(0.82, 0.88, 0.96))
+		row.add_child(v_lbl)
+
+	return box
+
+func _set_help_view(view_id: int) -> void:
+	_help_active_view = view_id
+	if _help_btn_map_btn:
+		_help_btn_map_btn.set_pressed_no_signal(view_id == 1)
+	if _help_key_map_btn:
+		_help_key_map_btn.set_pressed_no_signal(view_id == 2)
+	if _help_btn_map_box:
+		_help_btn_map_box.visible = (view_id == 1)
+	if _help_key_map_box:
+		_help_key_map_box.visible = (view_id == 2)
+	if _help_card_title:
+		_help_card_title.text = _tr("help_btn_map_title") if view_id == 1 else _tr("help_key_map_title")
+	if _help_scroll:
+		_help_scroll.scroll_vertical = 0
+
+func _open_webview_url(url: String) -> void:
+	if OS.get_name() == "Windows":
+		OS.shell_open(url)
+		return
+	_open_webview()
+	if _web_url_input:
+		_web_url_input.text = url
+	if controller:
+		controller.webview_load_url(url)
+
 func _open_webview() -> void:
 	_close_history_dropdown()
 	_close_url_keyboard()
@@ -5000,6 +5618,7 @@ func _open_webview() -> void:
 	_close_emby_keyboard()
 	_close_subtitle_picker()
 	_close_subtitle_color_picker()
+	_close_privacy_claim()
 	_close_web_history_dropdown()
 	_close_web_keyboard()
 	if _main_panel_bg:
@@ -5168,6 +5787,8 @@ func _apply_language() -> void:
 
 	if _passthrough_btn:
 		_passthrough_btn.text = _tr("passthrough_on") if _passthrough_btn.button_pressed else _tr("passthrough_off")
+	if _hand_tracking_btn:
+		_hand_tracking_btn.text = _tr("hand_tracking_on") if _hand_tracking_btn.button_pressed else _tr("hand_tracking_off")
 	if _play_btn:
 		_play_btn.text = _tr("pause") if _is_playing_state else _tr("play")
 	if _loop_btn:
@@ -5176,6 +5797,10 @@ func _apply_language() -> void:
 		_sub_enable_btn.text = _tr("sub_on") if _sub_enable_btn.button_pressed else _tr("sub_off")
 	if _sub_track_btn:
 		_sub_track_btn.text = _tr("sub_track_n", [_embedded_sub_tracks.size()]) if _embedded_sub_tracks.size() > 1 else _tr("sub_track")
+	if _sub_color_btn:
+		var color_order := PlayerController.SUBTITLE_COLOR_ORDER
+		for idx in range(mini(_sub_color_btn.item_count, color_order.size())):
+			_sub_color_btn.set_item_text(idx, _tr("color_" + color_order[idx]))
 	if not _has_loaded_title and _title_label:
 		_title_label.text = _tr("no_video")
 	if _last_state == "buffering" and _res_label:
@@ -5212,6 +5837,17 @@ func _apply_language() -> void:
 		_web_kb_action_btn.text = _tr("web_go") if _web_kb_target == WebKbTarget.ADDRESS_BAR else _tr("web_enter")
 	if _web_curve_btn:
 		_web_curve_btn.text = _tr("mode_curve") if _web_curve_btn.button_pressed else _tr("mode_flat")
+	if _help_card_title and _help_active_view > 0:
+		_help_card_title.text = _tr("help_btn_map_title") if _help_active_view == 1 else _tr("help_key_map_title")
+	if _privacy_panel and _privacy_panel.visible:
+		if _privacy_popup_mode == "changelog":
+			if _privacy_title_label:
+				_privacy_title_label.text = _tr("help_changelog_title")
+		elif _privacy_popup_mode == "privacy":
+			if _privacy_title_label:
+				_privacy_title_label.text = _tr("help_privacy_title")
+			if _privacy_body_label:
+				_privacy_body_label.text = _tr("help_privacy_body")
 
 	_on_settings_changed(_last_proj, _last_sub_mode, _last_stereo, _last_swap)
 	_refresh_battery_label()
