@@ -3,8 +3,8 @@ extends Node3D
 const HandPalmMenuScript := preload("res://scripts/hand_palm_menu.gd")
 const AdjustmentPanelUIScript := preload("res://scripts/adjustment_panel_ui.gd")
 const PinPadUIScript := preload("res://scripts/pin_pad_ui.gd")
-const ADJ_VIEWPORT_SIZE := Vector2i(700, 440)
-const ADJ_PANEL_SIZE := Vector2(0.96, 0.60)
+const ADJ_VIEWPORT_SIZE := Vector2i(700, 496)
+const ADJ_PANEL_SIZE := Vector2(0.96, 0.68)
 const PIN_VIEWPORT_SIZE := Vector2i(440, 540)
 const PIN_PANEL_SIZE := Vector2(0.62, 0.76)
 
@@ -32,6 +32,10 @@ var _win_desktop_tex_rect: TextureRect = null
 var _win_desktop_adj_rect: TextureRect = null
 var _win_desktop_pin_rect: TextureRect = null
 var _win_vr_mouse_cursor: TextureRect = null
+var _win_vr_adj_cursor: TextureRect = null
+var _win_vr_pin_cursor: TextureRect = null
+var _win_mouse_in_adj: bool = false
+var _win_mouse_in_pin: bool = false
 var _adj_anchor: Node3D = null
 var _adj_viewport: SubViewport = null
 var _adj_ui: Control = null
@@ -45,10 +49,26 @@ var _win_ctrls_hidden: bool = false
 var _win_desktop_mouse_timer: float = 0.0
 var _win_mouse_in_window: bool = false
 var _win_mouse_exit_hide_timer: float = -1.0
+var _win_hide_ui_cooldown: float = 0.0
+var _win_last_ui_visible: bool = true
+var _win_seek_hud: Node3D = null
+var _win_seek_time_lbl: Label3D = null
+var _win_seek_delta_lbl: Label3D = null
+var _win_seek_fill_mesh: MeshInstance3D = null
+var _win_seek_thumb_mesh: MeshInstance3D = null
+var _win_seek_hud_timer: float = 0.0
+var _win_sub_pos_hud: Node3D = null
+var _win_sub_pos_lbl: Label3D = null
+var _win_sub_pos_hud_timer: float = 0.0
 
 const WIN_CTRL_IDLE_HIDE_SEC := 5.0
 const WIN_DESKTOP_MOUSE_PRIORITY_SEC := 1.5
 const WIN_MOUSE_EXIT_HIDE_UI_SEC := 5.0
+const WIN_HIDE_UI_WAKE_COOLDOWN_SEC := 1.0
+const WIN_SEEK_HUD_HIDE_SEC := 1.0
+const WIN_SEEK_BAR_W := 0.46
+const WIN_SEEK_BAR_H := 0.015
+const WIN_SEEK_BAR_Y := -0.020
 
 func _ready() -> void:
 	_is_windows = (OS.get_name() == "Windows")
@@ -141,12 +161,25 @@ func _ready() -> void:
 	_palm_menu.next_video_pressed.connect(player_controller.play_next_in_folder)
 	_palm_menu.passthrough_toggled.connect(player_controller.toggle_passthrough)
 	_palm_menu.center_ui_pressed.connect(player_controller.center_ui)
+	_palm_menu.screen_size_changed.connect(player_controller.set_screen_scale)
+	_palm_menu.screen_pos_y_changed.connect(player_controller.set_screen_pos_y)
+	_palm_menu.subtitle_pos_y_changed.connect(player_controller.set_subtitle_pos_y)
 	_palm_menu.show_ui_pressed.connect(func():
 		left_pointer.suppress_until_release()
 		right_pointer.suppress_until_release()
 		player_controller.show_ui()
 	)
+	var sync_palm_sliders := func():
+		if _palm_menu and player_controller:
+			_palm_menu.set_slider_states(
+				player_controller.has_flat_video(),
+				player_controller.screen_scale,
+				player_controller.screen_pos_y_deg,
+				player_controller.has_active_subtitle(),
+				player_controller.subtitle_pos_deg
+			)
 	_palm_menu.set_passthrough_state(player_controller.passthrough_enabled)
+	sync_palm_sliders.call()
 	left_pointer.hand_tracking_enabled = player_controller.hand_tracking_enabled
 	right_pointer.hand_tracking_enabled = player_controller.hand_tracking_enabled
 	_palm_menu.enabled = player_controller.hand_tracking_enabled and (not player_controller.kiosk_mode_active)
@@ -169,6 +202,7 @@ func _ready() -> void:
 	player_controller.state_updated.connect(func(_st: String, playing: bool):
 		if _palm_menu:
 			_palm_menu.set_playing_state(playing)
+		sync_palm_sliders.call()
 	)
 	player_controller.timeline_updated.connect(func(pos_ms: int, dur_ms: int, playing: bool):
 		if _palm_menu:
@@ -177,7 +211,24 @@ func _ready() -> void:
 	player_controller.video_closed.connect(func():
 		if _palm_menu:
 			_palm_menu.update_timeline(0, 0, false)
+		if _win_seek_hud:
+			_win_seek_hud.visible = false
+			_win_seek_hud_timer = 0.0
+		sync_palm_sliders.call()
 	)
+	player_controller.seek_performed.connect(_on_seek_performed)
+	player_controller.subtitle_pos_y_changed.connect(_show_win_sub_pos_hud)
+	_setup_win_sub_pos_hud()
+	player_controller.video_info_updated.connect(func(_t: String, _w: int, _h: int):
+		sync_palm_sliders.call()
+	)
+	player_controller.settings_changed.connect(func(_p: int, _sm: int, _st: int, _sw: bool):
+		sync_palm_sliders.call()
+	)
+	player_controller.subtitle_status_changed.connect(func(_en: bool, _nm: String):
+		sync_palm_sliders.call()
+	)
+	player_controller.player_controls_synced.connect(sync_palm_sliders)
 
 func _setup_windows_desktop_player_window() -> void:
 	# Route OpenXR rendering exclusively to a dedicated SubViewport sharing Main's World3D
@@ -239,6 +290,7 @@ func _setup_windows_desktop_player_window() -> void:
 		win.mouse_exited.connect(_on_desktop_mouse_exited)
 
 	# Floating right-side desktop overlay mirroring the standalone Adjustment window for mouse users.
+	# Anchored clear of the Player tab's "Adjustment" button so clicking "Adjustment" toggles it closed cleanly.
 	if _adj_viewport != null:
 		_win_desktop_adj_rect = TextureRect.new()
 		_win_desktop_adj_rect.name = "DesktopAdjustmentView"
@@ -248,15 +300,24 @@ func _setup_windows_desktop_player_window() -> void:
 		_win_desktop_adj_rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 		_win_desktop_adj_rect.mouse_filter = Control.MOUSE_FILTER_STOP
 		_win_desktop_adj_rect.visible = player_controller.is_adjustment_open()
-		_win_desktop_adj_rect.anchor_left = 0.44
+		_win_desktop_adj_rect.anchor_left = 0.47
 		_win_desktop_adj_rect.anchor_right = 0.99
-		_win_desktop_adj_rect.anchor_top = 0.20
-		_win_desktop_adj_rect.anchor_bottom = 0.80
+		_win_desktop_adj_rect.anchor_top = 0.08
+		_win_desktop_adj_rect.anchor_bottom = 0.70
 		_win_desktop_layer.add_child(_win_desktop_adj_rect)
 		_win_desktop_adj_rect.gui_input.connect(_on_desktop_adj_gui_input)
+		_win_desktop_adj_rect.mouse_exited.connect(func():
+			_win_mouse_in_adj = false
+			if _win_vr_adj_cursor:
+				_win_vr_adj_cursor.visible = false
+		)
 		player_controller.adjustment_state_changed.connect(func(is_open: bool):
 			if _win_desktop_adj_rect:
 				_win_desktop_adj_rect.visible = is_open
+			if not is_open:
+				_win_mouse_in_adj = false
+				if _win_vr_adj_cursor:
+					_win_vr_adj_cursor.visible = false
 		)
 
 	# Centered desktop overlay mirroring the standalone PIN keypad window for mouse users.
@@ -275,13 +336,23 @@ func _setup_windows_desktop_player_window() -> void:
 		_win_desktop_pin_rect.anchor_bottom = 0.88
 		_win_desktop_layer.add_child(_win_desktop_pin_rect)
 		_win_desktop_pin_rect.gui_input.connect(_on_desktop_pin_gui_input)
+		_win_desktop_pin_rect.mouse_exited.connect(func():
+			_win_mouse_in_pin = false
+			if _win_vr_pin_cursor and (ui_anchor != null and ui_anchor.visible):
+				_win_vr_pin_cursor.visible = false
+		)
 		player_controller.pin_pad_state_changed.connect(func(is_open: bool, _mode: int):
 			if _win_desktop_pin_rect:
 				_win_desktop_pin_rect.visible = is_open
+			if not is_open:
+				_win_mouse_in_pin = false
+				if _win_vr_pin_cursor:
+					_win_vr_pin_cursor.visible = false
 		)
 
-	# Crisp virtual mouse cursor rendered inside UISubViewport so moving the desktop mouse
-	# also shows a visible pointer moving across the main UI inside the VR headset.
+	# Crisp virtual mouse cursor rendered inside UISubViewport & AdjustmentSubViewport so moving
+	# the desktop mouse shows a visible pointer inside VR across both windows.
+	var cursor_tex := _make_vr_mouse_cursor_texture()
 	var cursor_layer := CanvasLayer.new()
 	cursor_layer.name = "VRMouseCursorLayer"
 	cursor_layer.layer = 100
@@ -289,10 +360,258 @@ func _setup_windows_desktop_player_window() -> void:
 
 	_win_vr_mouse_cursor = TextureRect.new()
 	_win_vr_mouse_cursor.name = "VRMouseCursor"
-	_win_vr_mouse_cursor.texture = _make_vr_mouse_cursor_texture()
+	_win_vr_mouse_cursor.texture = cursor_tex
 	_win_vr_mouse_cursor.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_win_vr_mouse_cursor.visible = false
 	cursor_layer.add_child(_win_vr_mouse_cursor)
+
+	if _adj_viewport != null:
+		var adj_cursor_layer := CanvasLayer.new()
+		adj_cursor_layer.name = "VRAdjMouseCursorLayer"
+		adj_cursor_layer.layer = 100
+		_adj_viewport.add_child(adj_cursor_layer)
+
+		_win_vr_adj_cursor = TextureRect.new()
+		_win_vr_adj_cursor.name = "VRAdjMouseCursor"
+		_win_vr_adj_cursor.texture = cursor_tex
+		_win_vr_adj_cursor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_win_vr_adj_cursor.visible = false
+		adj_cursor_layer.add_child(_win_vr_adj_cursor)
+
+	if _pin_viewport != null:
+		var pin_cursor_layer := CanvasLayer.new()
+		pin_cursor_layer.name = "VRPinMouseCursorLayer"
+		pin_cursor_layer.layer = 100
+		_pin_viewport.add_child(pin_cursor_layer)
+
+		_win_vr_pin_cursor = TextureRect.new()
+		_win_vr_pin_cursor.name = "VRPinMouseCursor"
+		_win_vr_pin_cursor.texture = cursor_tex
+		_win_vr_pin_cursor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_win_vr_pin_cursor.visible = false
+		pin_cursor_layer.add_child(_win_vr_pin_cursor)
+
+	_setup_win_seek_hud()
+
+func _setup_win_seek_hud() -> void:
+	if xr_camera == null:
+		return
+	_win_seek_hud = Node3D.new()
+	_win_seek_hud.name = "WindowsSeekHUD"
+	_win_seek_hud.position = Vector3(0.0, -0.02, -1.65)
+	_win_seek_hud.visible = false
+	xr_camera.add_child(_win_seek_hud)
+
+	# Outer thin cyan rim
+	var rim_mat := StandardMaterial3D.new()
+	rim_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rim_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rim_mat.albedo_color = Color(0.28, 0.74, 1.0, 0.72)
+	rim_mat.no_depth_test = true
+	rim_mat.render_priority = 40
+	var rim_q := QuadMesh.new()
+	rim_q.size = Vector2(0.550, 0.112)
+	var rim_inst := MeshInstance3D.new()
+	rim_inst.mesh = rim_q
+	rim_inst.material_override = rim_mat
+	rim_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_win_seek_hud.add_child(rim_inst)
+
+	# Dark translucent card background
+	var bg_mat := StandardMaterial3D.new()
+	bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bg_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bg_mat.albedo_color = Color(0.05, 0.075, 0.125, 0.90)
+	bg_mat.no_depth_test = true
+	bg_mat.render_priority = 41
+	var bg_q := QuadMesh.new()
+	bg_q.size = Vector2(0.542, 0.104)
+	var bg_inst := MeshInstance3D.new()
+	bg_inst.mesh = bg_q
+	bg_inst.material_override = bg_mat
+	bg_inst.position = Vector3(0.0, 0.0, 0.001)
+	bg_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_win_seek_hud.add_child(bg_inst)
+
+	# Time readout ("04:12 / 18:30")
+	_win_seek_time_lbl = Label3D.new()
+	_win_seek_time_lbl.text = "00:00 / 00:00"
+	_win_seek_time_lbl.font_size = 44
+	_win_seek_time_lbl.pixel_size = 0.00055
+	_win_seek_time_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_win_seek_time_lbl.position = Vector3(-WIN_SEEK_BAR_W * 0.5, 0.020, 0.003)
+	_win_seek_time_lbl.shaded = false
+	_win_seek_time_lbl.no_depth_test = true
+	_win_seek_time_lbl.modulate = Color(0.95, 0.98, 1.0, 1.0)
+	_win_seek_time_lbl.outline_size = 5
+	_win_seek_time_lbl.outline_modulate = Color(0.02, 0.04, 0.08, 0.90)
+	_win_seek_time_lbl.render_priority = 44
+	_win_seek_time_lbl.outline_render_priority = 43
+	_win_seek_time_lbl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_win_seek_hud.add_child(_win_seek_time_lbl)
+
+	# Relative seek delta badge ("+30s" / "-10s")
+	_win_seek_delta_lbl = Label3D.new()
+	_win_seek_delta_lbl.text = ""
+	_win_seek_delta_lbl.font_size = 40
+	_win_seek_delta_lbl.pixel_size = 0.00055
+	_win_seek_delta_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_win_seek_delta_lbl.position = Vector3(WIN_SEEK_BAR_W * 0.5, 0.020, 0.003)
+	_win_seek_delta_lbl.shaded = false
+	_win_seek_delta_lbl.no_depth_test = true
+	_win_seek_delta_lbl.modulate = Color(0.38, 0.86, 1.0, 1.0)
+	_win_seek_delta_lbl.outline_size = 5
+	_win_seek_delta_lbl.outline_modulate = Color(0.02, 0.04, 0.08, 0.90)
+	_win_seek_delta_lbl.render_priority = 44
+	_win_seek_delta_lbl.outline_render_priority = 43
+	_win_seek_delta_lbl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_win_seek_hud.add_child(_win_seek_delta_lbl)
+
+	# Progress bar track
+	var tr_mat := StandardMaterial3D.new()
+	tr_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tr_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tr_mat.albedo_color = Color(0.16, 0.22, 0.33, 0.96)
+	tr_mat.no_depth_test = true
+	tr_mat.render_priority = 42
+	var tr_q := QuadMesh.new()
+	tr_q.size = Vector2(WIN_SEEK_BAR_W, WIN_SEEK_BAR_H)
+	var tr_inst := MeshInstance3D.new()
+	tr_inst.mesh = tr_q
+	tr_inst.material_override = tr_mat
+	tr_inst.position = Vector3(0.0, WIN_SEEK_BAR_Y, 0.002)
+	tr_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_win_seek_hud.add_child(tr_inst)
+
+	# Progress bar cyan fill
+	var fl_mat := StandardMaterial3D.new()
+	fl_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fl_mat.albedo_color = Color(0.24, 0.74, 1.0, 1.0)
+	fl_mat.no_depth_test = true
+	fl_mat.render_priority = 43
+	var fl_q := QuadMesh.new()
+	fl_q.size = Vector2(WIN_SEEK_BAR_W, WIN_SEEK_BAR_H)
+	_win_seek_fill_mesh = MeshInstance3D.new()
+	_win_seek_fill_mesh.mesh = fl_q
+	_win_seek_fill_mesh.material_override = fl_mat
+	_win_seek_fill_mesh.position = Vector3(-WIN_SEEK_BAR_W * 0.5, WIN_SEEK_BAR_Y, 0.003)
+	_win_seek_fill_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_win_seek_hud.add_child(_win_seek_fill_mesh)
+
+	# Crisp white position thumb
+	var th_mat := StandardMaterial3D.new()
+	th_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	th_mat.albedo_color = Color(0.98, 0.99, 1.0, 1.0)
+	th_mat.no_depth_test = true
+	th_mat.render_priority = 44
+	var th_q := QuadMesh.new()
+	th_q.size = Vector2(0.010, 0.028)
+	_win_seek_thumb_mesh = MeshInstance3D.new()
+	_win_seek_thumb_mesh.mesh = th_q
+	_win_seek_thumb_mesh.material_override = th_mat
+	_win_seek_thumb_mesh.position = Vector3(-WIN_SEEK_BAR_W * 0.5, WIN_SEEK_BAR_Y, 0.004)
+	_win_seek_thumb_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_win_seek_hud.add_child(_win_seek_thumb_mesh)
+
+static func _format_seek_ms(ms: int) -> String:
+	var total_sec := int(maxi(ms, 0) / 1000)
+	var hrs := total_sec / 3600
+	var mins := (total_sec % 3600) / 60
+	var secs := total_sec % 60
+	if hrs > 0:
+		return "%d:%02d:%02d" % [hrs, mins, secs]
+	return "%02d:%02d" % [mins, secs]
+
+func _on_seek_performed(target_ms: int, dur_ms: int, delta_ms: int) -> void:
+	if not _is_windows or _win_seek_hud == null:
+		return
+	if ui_anchor != null and ui_anchor.visible:
+		return
+	if player_controller == null or not player_controller._has_video_loaded or player_controller._viewing_image:
+		return
+	var ratio := clampf(float(target_ms) / float(dur_ms), 0.0, 1.0) if dur_ms > 0 else 0.0
+	if _win_seek_time_lbl:
+		_win_seek_time_lbl.text = "%s / %s" % [_format_seek_ms(target_ms), _format_seek_ms(dur_ms)]
+	if _win_seek_delta_lbl:
+		if delta_ms > 0:
+			_win_seek_delta_lbl.text = "+%ds" % int(round(float(delta_ms) / 1000.0))
+		elif delta_ms < 0:
+			_win_seek_delta_lbl.text = "−%ds" % int(round(float(-delta_ms) / 1000.0))
+		else:
+			_win_seek_delta_lbl.text = ""
+	var left_x := -WIN_SEEK_BAR_W * 0.5
+	if _win_seek_fill_mesh:
+		var fill_w := maxf(0.002, WIN_SEEK_BAR_W * ratio)
+		_win_seek_fill_mesh.visible = (ratio > 0.001)
+		_win_seek_fill_mesh.scale = Vector3(fill_w / WIN_SEEK_BAR_W, 1.0, 1.0)
+		_win_seek_fill_mesh.position = Vector3(left_x + fill_w * 0.5, WIN_SEEK_BAR_Y, 0.003)
+	if _win_seek_thumb_mesh:
+		_win_seek_thumb_mesh.position = Vector3(left_x + WIN_SEEK_BAR_W * ratio, WIN_SEEK_BAR_Y, 0.004)
+	_win_seek_hud.visible = true
+	_win_seek_hud_timer = WIN_SEEK_HUD_HIDE_SEC
+
+func _setup_win_sub_pos_hud() -> void:
+	if xr_camera == null or _win_sub_pos_hud != null:
+		return
+	_win_sub_pos_hud = Node3D.new()
+	_win_sub_pos_hud.name = "WindowsSubPosHUD"
+	_win_sub_pos_hud.position = Vector3(0.0, -0.105, -1.65)
+	_win_sub_pos_hud.visible = false
+	xr_camera.add_child(_win_sub_pos_hud)
+
+	var rim_mat := StandardMaterial3D.new()
+	rim_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rim_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rim_mat.albedo_color = Color(0.28, 0.74, 1.0, 0.72)
+	rim_mat.no_depth_test = true
+	rim_mat.render_priority = 40
+	var rim_q := QuadMesh.new()
+	rim_q.size = Vector2(0.320, 0.068)
+	var rim_inst := MeshInstance3D.new()
+	rim_inst.mesh = rim_q
+	rim_inst.material_override = rim_mat
+	rim_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_win_sub_pos_hud.add_child(rim_inst)
+
+	var bg_mat := StandardMaterial3D.new()
+	bg_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bg_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bg_mat.albedo_color = Color(0.05, 0.075, 0.125, 0.90)
+	bg_mat.no_depth_test = true
+	bg_mat.render_priority = 41
+	var bg_q := QuadMesh.new()
+	bg_q.size = Vector2(0.312, 0.060)
+	var bg_inst := MeshInstance3D.new()
+	bg_inst.mesh = bg_q
+	bg_inst.material_override = bg_mat
+	bg_inst.position = Vector3(0.0, 0.0, 0.001)
+	bg_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_win_sub_pos_hud.add_child(bg_inst)
+
+	_win_sub_pos_lbl = Label3D.new()
+	_win_sub_pos_lbl.text = "Subtitle Y: -12°"
+	_win_sub_pos_lbl.font_size = 42
+	_win_sub_pos_lbl.pixel_size = 0.00054
+	_win_sub_pos_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_win_sub_pos_lbl.position = Vector3(0.0, 0.0, 0.003)
+	_win_sub_pos_lbl.shaded = false
+	_win_sub_pos_lbl.no_depth_test = true
+	_win_sub_pos_lbl.modulate = Color(0.95, 0.98, 1.0, 1.0)
+	_win_sub_pos_lbl.outline_size = 5
+	_win_sub_pos_lbl.outline_modulate = Color(0.02, 0.04, 0.08, 0.90)
+	_win_sub_pos_lbl.render_priority = 44
+	_win_sub_pos_lbl.outline_render_priority = 43
+	_win_sub_pos_lbl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_win_sub_pos_hud.add_child(_win_sub_pos_lbl)
+
+func _show_win_sub_pos_hud(deg: float) -> void:
+	if _win_sub_pos_hud == null or _win_sub_pos_lbl == null:
+		return
+	var deg_i := int(round(deg))
+	var val_str := "+%d°" % deg_i if deg_i > 0 else "%d°" % deg_i
+	_win_sub_pos_lbl.text = "Subtitle Y: %s" % val_str
+	_win_sub_pos_hud.visible = true
+	_win_sub_pos_hud_timer = WIN_SEEK_HUD_HIDE_SEC
 
 func _make_vr_mouse_cursor_texture() -> ImageTexture:
 	# Clean 28x28 white pointer arrow with crisp dark outline (hotspot at (2, 2)).
@@ -341,6 +660,29 @@ func _notification(what: int) -> void:
 
 func _on_desktop_mouse_active(vp_pos: Vector2) -> void:
 	_win_mouse_in_window = true
+	_win_mouse_in_adj = false
+	_win_mouse_in_pin = false
+	_win_mouse_exit_hide_timer = -1.0
+	_win_desktop_mouse_timer = WIN_DESKTOP_MOUSE_PRIORITY_SEC
+	if left_pointer:
+		left_pointer.desktop_mouse_priority = true
+	if right_pointer:
+		right_pointer.desktop_mouse_priority = true
+	if _win_vr_adj_cursor:
+		_win_vr_adj_cursor.visible = false
+	if _win_vr_pin_cursor:
+		_win_vr_pin_cursor.visible = false
+	if _win_vr_mouse_cursor:
+		_win_vr_mouse_cursor.position = vp_pos - Vector2(2.0, 2.0)
+		_win_vr_mouse_cursor.modulate = Color.WHITE
+		_win_vr_mouse_cursor.visible = (ui_anchor == null or ui_anchor.visible)
+	if player_controller != null and ui_anchor != null and ui_anchor.visible:
+		player_controller.notify_user_button_or_pinch()
+
+func _on_desktop_adj_mouse_active(adj_vp_pos: Vector2) -> void:
+	_win_mouse_in_window = true
+	_win_mouse_in_adj = true
+	_win_mouse_in_pin = false
 	_win_mouse_exit_hide_timer = -1.0
 	_win_desktop_mouse_timer = WIN_DESKTOP_MOUSE_PRIORITY_SEC
 	if left_pointer:
@@ -348,26 +690,108 @@ func _on_desktop_mouse_active(vp_pos: Vector2) -> void:
 	if right_pointer:
 		right_pointer.desktop_mouse_priority = true
 	if _win_vr_mouse_cursor:
-		_win_vr_mouse_cursor.position = vp_pos - Vector2(2.0, 2.0)
-		_win_vr_mouse_cursor.visible = true
+		_win_vr_mouse_cursor.visible = false
+	if _win_vr_pin_cursor:
+		_win_vr_pin_cursor.visible = false
+	if _win_vr_adj_cursor:
+		_win_vr_adj_cursor.position = adj_vp_pos - Vector2(2.0, 2.0)
+		_win_vr_adj_cursor.modulate = Color.WHITE
+		_win_vr_adj_cursor.visible = (_adj_anchor == null or _adj_anchor.visible)
 	if player_controller != null:
-		if ui_anchor != null and not ui_anchor.visible:
-			if not player_controller.kiosk_mode_active:
-				player_controller.show_ui()
-		else:
-			player_controller.notify_user_button_or_pinch()
+		player_controller.notify_user_button_or_pinch()
+
+func _on_desktop_pin_mouse_active(pin_vp_pos: Vector2) -> void:
+	_win_mouse_in_window = true
+	_win_mouse_in_adj = false
+	_win_mouse_in_pin = true
+	_win_mouse_exit_hide_timer = -1.0
+	_win_desktop_mouse_timer = WIN_DESKTOP_MOUSE_PRIORITY_SEC
+	if left_pointer:
+		left_pointer.desktop_mouse_priority = true
+	if right_pointer:
+		right_pointer.desktop_mouse_priority = true
+	if _win_vr_mouse_cursor:
+		_win_vr_mouse_cursor.visible = false
+	if _win_vr_adj_cursor:
+		_win_vr_adj_cursor.visible = false
+	if _win_vr_pin_cursor:
+		_win_vr_pin_cursor.position = pin_vp_pos - Vector2(2.0, 2.0)
+		_win_vr_pin_cursor.modulate = Color.WHITE
+		_win_vr_pin_cursor.visible = (_pin_anchor == null or _pin_anchor.visible)
+	if player_controller != null:
+		player_controller.notify_user_button_or_pinch()
 
 func _on_desktop_mouse_exited() -> void:
 	if not _is_windows:
 		return
 	_win_mouse_in_window = false
-	if _win_vr_mouse_cursor:
-		_win_vr_mouse_cursor.visible = false
+	_update_win_outside_mouse_cursor()
 	var has_video := player_controller != null and player_controller._has_video_loaded
 	if has_video and ui_anchor != null and ui_anchor.visible:
 		_win_mouse_exit_hide_timer = WIN_MOUSE_EXIT_HIDE_UI_SEC
 	else:
 		_win_mouse_exit_hide_timer = -1.0
+
+func _compute_edge_clamped_cursor_pos(screen_mouse: Vector2, win_pos: Vector2, win_size: Vector2) -> Dictionary:
+	if _win_desktop_tex_rect == null or ui_viewport == null:
+		return { "valid": false, "inside": false, "draw_pos": Vector2.ZERO }
+	var norm := Vector2(
+		(screen_mouse.x - win_pos.x) / maxf(1.0, win_size.x),
+		(screen_mouse.y - win_pos.y) / maxf(1.0, win_size.y)
+	)
+	var rect_local := norm * _win_desktop_tex_rect.size
+	var mapped := _desktop_pos_to_ui_vp(rect_local)
+	var vp_pos: Vector2 = mapped["pos"]
+	var vp_sz := Vector2(ui_viewport.size)
+	var draw_pos := Vector2(
+		clampf(vp_pos.x - 2.0, 0.0, maxf(0.0, vp_sz.x - 20.0)),
+		clampf(vp_pos.y - 2.0, 0.0, maxf(0.0, vp_sz.y - 24.0))
+	)
+	return { "valid": true, "inside": bool(mapped["inside"]), "draw_pos": draw_pos }
+
+func _update_win_outside_mouse_cursor() -> void:
+	if not _is_windows or DisplayServer.get_name() == "headless":
+		return
+	var screen_mouse := Vector2(DisplayServer.mouse_get_position())
+	var win_pos := Vector2(DisplayServer.window_get_position())
+	var win_size := Vector2(DisplayServer.window_get_size())
+
+	# If PIN pad is open while main UI is hidden (e.g. Kiosk unlock), keep cursor visible/clamped on PIN pad!
+	var pin_open := _pin_anchor != null and _pin_anchor.visible and _win_desktop_pin_rect != null and _pin_viewport != null and _win_vr_pin_cursor != null
+	if pin_open and (ui_anchor == null or not ui_anchor.visible):
+		if _win_vr_mouse_cursor:
+			_win_vr_mouse_cursor.visible = false
+		if not _win_mouse_in_pin and _win_desktop_tex_rect != null:
+			var norm := Vector2(
+				(screen_mouse.x - win_pos.x) / maxf(1.0, win_size.x),
+				(screen_mouse.y - win_pos.y) / maxf(1.0, win_size.y)
+			)
+			var canvas_pos := norm * _win_desktop_tex_rect.size
+			var pin_local := canvas_pos - _win_desktop_pin_rect.global_position
+			var pmapped := _desktop_pos_to_rect_vp(_win_desktop_pin_rect, _pin_viewport, pin_local)
+			var pvp: Vector2 = pmapped["pos"]
+			var psz := Vector2(_pin_viewport.size)
+			_win_vr_pin_cursor.position = Vector2(
+				clampf(pvp.x - 2.0, 0.0, maxf(0.0, psz.x - 20.0)),
+				clampf(pvp.y - 2.0, 0.0, maxf(0.0, psz.y - 24.0))
+			)
+			_win_vr_pin_cursor.modulate = Color.WHITE if bool(pmapped["inside"]) else Color(1.0, 0.84, 0.36, 0.96)
+			_win_vr_pin_cursor.visible = true
+		return
+
+	if _win_vr_mouse_cursor == null or ui_viewport == null or _win_desktop_tex_rect == null:
+		return
+	if ui_anchor == null or not ui_anchor.visible:
+		_win_vr_mouse_cursor.visible = false
+		return
+	if _win_mouse_in_window or _win_mouse_in_adj or _win_mouse_in_pin:
+		return
+	var res := _compute_edge_clamped_cursor_pos(screen_mouse, win_pos, win_size)
+	if not bool(res["valid"]):
+		return
+	_win_vr_mouse_cursor.position = res["draw_pos"]
+	_win_vr_mouse_cursor.modulate = Color.WHITE if bool(res["inside"]) else Color(1.0, 0.84, 0.36, 0.96)
+	_win_vr_mouse_cursor.visible = true
 
 func _setup_adjustment_window() -> void:
 	_adj_anchor = Node3D.new()
@@ -474,14 +898,29 @@ func _desktop_pos_to_rect_vp(tex_rect: TextureRect, vp: SubViewport, local_pos: 
 func _desktop_pos_to_ui_vp(local_pos: Vector2) -> Dictionary:
 	return _desktop_pos_to_rect_vp(_win_desktop_tex_rect, ui_viewport, local_pos)
 
+func _forward_adj_margin_to_main_ui(event: InputEvent) -> void:
+	if _win_desktop_adj_rect == null or _win_desktop_tex_rect == null:
+		return
+	var offset := _win_desktop_adj_rect.global_position - _win_desktop_tex_rect.global_position
+	var fwd := event.duplicate() as InputEvent
+	if fwd is InputEventMouse:
+		var me := fwd as InputEventMouse
+		me.position = me.position + offset
+	_on_desktop_ui_gui_input(fwd)
+
 func _on_desktop_adj_gui_input(event: InputEvent) -> void:
 	if _adj_viewport == null or _win_desktop_adj_rect == null:
 		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		var mapped := _desktop_pos_to_rect_vp(_win_desktop_adj_rect, _adj_viewport, mb.position)
-		if not bool(mapped["inside"]) and mb.pressed:
+		if not bool(mapped["inside"]):
+			_win_mouse_in_adj = false
+			if _win_vr_adj_cursor:
+				_win_vr_adj_cursor.visible = false
+			_forward_adj_margin_to_main_ui(mb)
 			return
+		_on_desktop_adj_mouse_active(mapped["pos"])
 		if mb.pressed and mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
 			var pre_mm := InputEventMouseMotion.new()
 			pre_mm.position = mapped["pos"]
@@ -495,6 +934,13 @@ func _on_desktop_adj_gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		var mapped := _desktop_pos_to_rect_vp(_win_desktop_adj_rect, _adj_viewport, mm.position)
+		if not bool(mapped["inside"]):
+			_win_mouse_in_adj = false
+			if _win_vr_adj_cursor:
+				_win_vr_adj_cursor.visible = false
+			_forward_adj_margin_to_main_ui(mm)
+			return
+		_on_desktop_adj_mouse_active(mapped["pos"])
 		var fwd := mm.duplicate() as InputEventMouseMotion
 		fwd.position = mapped["pos"]
 		fwd.global_position = mapped["pos"]
@@ -508,8 +954,14 @@ func _on_desktop_pin_gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		var mapped := _desktop_pos_to_rect_vp(_win_desktop_pin_rect, _pin_viewport, mb.position)
-		if not bool(mapped["inside"]) and mb.pressed:
-			return
+		if not bool(mapped["inside"]):
+			_win_mouse_in_pin = false
+			if _win_vr_pin_cursor and (ui_anchor != null and ui_anchor.visible):
+				_win_vr_pin_cursor.visible = false
+			if mb.pressed:
+				return
+		else:
+			_on_desktop_pin_mouse_active(mapped["pos"])
 		if mb.pressed and mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
 			var pre_mm := InputEventMouseMotion.new()
 			pre_mm.position = mapped["pos"]
@@ -523,6 +975,18 @@ func _on_desktop_pin_gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		var mapped := _desktop_pos_to_rect_vp(_win_desktop_pin_rect, _pin_viewport, mm.position)
+		if bool(mapped["inside"]):
+			_on_desktop_pin_mouse_active(mapped["pos"])
+		else:
+			_win_mouse_in_pin = false
+			if ui_anchor != null and ui_anchor.visible:
+				if _win_vr_pin_cursor:
+					_win_vr_pin_cursor.visible = false
+				var offset := _win_desktop_pin_rect.global_position - _win_desktop_tex_rect.global_position
+				var fwd_main := mm.duplicate() as InputEventMouseMotion
+				fwd_main.position = mm.position + offset
+				_on_desktop_ui_gui_input(fwd_main)
+				return
 		var fwd := mm.duplicate() as InputEventMouseMotion
 		fwd.position = mapped["pos"]
 		fwd.global_position = mapped["pos"]
@@ -538,11 +1002,39 @@ func _on_desktop_ui_gui_input(event: InputEvent) -> void:
 			player_controller.show_ui()
 			_win_desktop_tex_rect.accept_event()
 		return
+	# When the VR UI is hidden:
+	# - Fresh mouse button press wakes UI immediately (without forwarding click to buttons underneath).
+	# - Mouse movement wakes UI only after the 1-second post-hide cooldown has elapsed.
+	if ui_anchor != null and not ui_anchor.visible:
+		if _win_last_ui_visible:
+			_win_last_ui_visible = false
+			_win_hide_ui_cooldown = WIN_HIDE_UI_WAKE_COOLDOWN_SEC
+		if event is InputEventMouseButton:
+			var mb_wake := event as InputEventMouseButton
+			if mb_wake.pressed:
+				var wake_mapped := _desktop_pos_to_ui_vp(mb_wake.position)
+				if player_controller != null:
+					player_controller.show_ui()
+				_win_last_ui_visible = (ui_anchor != null and ui_anchor.visible)
+				_win_hide_ui_cooldown = 0.0
+				_on_desktop_mouse_active(wake_mapped["pos"])
+				_win_desktop_tex_rect.accept_event()
+		elif event is InputEventMouseMotion:
+			if _win_hide_ui_cooldown <= 0.0:
+				var mm_wake := event as InputEventMouseMotion
+				var wake_mapped := _desktop_pos_to_ui_vp(mm_wake.position)
+				if player_controller != null and not player_controller.kiosk_mode_active:
+					player_controller.show_ui()
+				_win_last_ui_visible = (ui_anchor != null and ui_anchor.visible)
+				_on_desktop_mouse_active(wake_mapped["pos"])
+				_win_desktop_tex_rect.accept_event()
+		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		var mapped := _desktop_pos_to_ui_vp(mb.position)
 		if not bool(mapped["inside"]) and mb.pressed:
 			return
+		var was_vis := (ui_anchor != null and ui_anchor.visible)
 		_on_desktop_mouse_active(mapped["pos"])
 		if mb.pressed and mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
 			var pre_mm := InputEventMouseMotion.new()
@@ -554,6 +1046,11 @@ func _on_desktop_ui_gui_input(event: InputEvent) -> void:
 		fwd.global_position = mapped["pos"]
 		ui_viewport.push_input(fwd)
 		_win_desktop_tex_rect.accept_event()
+		if was_vis and ui_anchor != null and not ui_anchor.visible:
+			_win_last_ui_visible = false
+			_win_hide_ui_cooldown = WIN_HIDE_UI_WAKE_COOLDOWN_SEC
+			if _win_vr_mouse_cursor:
+				_win_vr_mouse_cursor.visible = false
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		var mapped := _desktop_pos_to_ui_vp(mm.position)
@@ -598,24 +1095,28 @@ func _input(event: InputEvent) -> void:
 			return
 		match ke.keycode:
 			KEY_UP:
-				player_controller.set_subtitle_pos_y(player_controller.subtitle_pos_deg + 1.0)
+				if ke.ctrl_pressed:
+					player_controller.nudge_vertical_position(2.0)
+				else:
+					player_controller.set_subtitle_pos_y(player_controller.subtitle_pos_deg + 1.0)
 				get_viewport().set_input_as_handled()
 			KEY_DOWN:
-				player_controller.set_subtitle_pos_y(player_controller.subtitle_pos_deg - 1.0)
+				if ke.ctrl_pressed:
+					player_controller.nudge_vertical_position(-2.0)
+				else:
+					player_controller.set_subtitle_pos_y(player_controller.subtitle_pos_deg - 1.0)
 				get_viewport().set_input_as_handled()
 			KEY_LEFT:
-				if not ke.echo:
-					if ke.ctrl_pressed:
-						player_controller.play_previous_in_folder()
-					else:
-						player_controller.seek_relative(-10000)
+				if ke.ctrl_pressed:
+					player_controller.nudge_horizontal_position(-2.0)
+				elif not ke.echo:
+					player_controller.seek_relative(-10000)
 				get_viewport().set_input_as_handled()
 			KEY_RIGHT:
-				if not ke.echo:
-					if ke.ctrl_pressed:
-						player_controller.play_next_in_folder()
-					else:
-						player_controller.seek_relative(30000)
+				if ke.ctrl_pressed:
+					player_controller.nudge_horizontal_position(2.0)
+				elif not ke.echo:
+					player_controller.seek_relative(30000)
 				get_viewport().set_input_as_handled()
 			KEY_PAGEUP:
 				if not ke.echo:
@@ -627,19 +1128,65 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			KEY_ESCAPE:
 				if not ke.echo:
-					player_controller.close_video()
+					player_controller.toggle_ui()
 				get_viewport().set_input_as_handled()
-			KEY_HOME:
+			KEY_HOME, KEY_END:
 				if not ke.echo:
 					if player_controller._has_video_loaded:
 						player_controller.recenter_video()
 					else:
-						player_controller.recenter_view()
+						player_controller.center_ui()
+				get_viewport().set_input_as_handled()
+			KEY_ENTER, KEY_KP_ENTER:
+				if not ke.echo and DisplayServer.get_name() != "headless":
+					var cur_mode := DisplayServer.window_get_mode()
+					if cur_mode == DisplayServer.WINDOW_MODE_MAXIMIZED or cur_mode == DisplayServer.WINDOW_MODE_FULLSCREEN or cur_mode == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN:
+						DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+					else:
+						DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
+				get_viewport().set_input_as_handled()
+			KEY_F1, KEY_F2, KEY_F3, KEY_F4:
+				if not ke.echo and not player_controller.kiosk_mode_active:
+					if ui_anchor != null and not ui_anchor.visible:
+						player_controller.show_ui()
+					if vr_ui != null:
+						var tab_idx := 0
+						match ke.keycode:
+							KEY_F1: tab_idx = 0 # Player
+							KEY_F2: tab_idx = 1 # Network
+							KEY_F3: tab_idx = 2 # Local Files
+							KEY_F4: tab_idx = 4 # Help
+						vr_ui._select_tab(tab_idx)
 				get_viewport().set_input_as_handled()
 
 func _process(delta: float) -> void:
 	# Windows: auto-hide both controllers if idle for >5s while a video is playing;
 	# wake both immediately on any movement or button press from either controller.
+	if _is_windows:
+		if ui_anchor != null:
+			var ui_vis_now := ui_anchor.visible
+			if _win_last_ui_visible and not ui_vis_now:
+				_win_hide_ui_cooldown = WIN_HIDE_UI_WAKE_COOLDOWN_SEC
+			elif ui_vis_now:
+				_win_hide_ui_cooldown = 0.0
+			_win_last_ui_visible = ui_vis_now
+		if _win_hide_ui_cooldown > 0.0:
+			_win_hide_ui_cooldown = maxf(0.0, _win_hide_ui_cooldown - delta)
+		if _win_seek_hud != null and _win_seek_hud.visible:
+			if (ui_anchor != null and ui_anchor.visible) or player_controller == null or not player_controller._has_video_loaded:
+				_win_seek_hud.visible = false
+				_win_seek_hud_timer = 0.0
+			else:
+				_win_seek_hud_timer -= delta
+				if _win_seek_hud_timer <= 0.0:
+					_win_seek_hud.visible = false
+					_win_seek_hud_timer = 0.0
+		_update_win_outside_mouse_cursor()
+	if _win_sub_pos_hud != null and _win_sub_pos_hud.visible:
+		_win_sub_pos_hud_timer -= delta
+		if _win_sub_pos_hud_timer <= 0.0:
+			_win_sub_pos_hud.visible = false
+			_win_sub_pos_hud_timer = 0.0
 	if _is_windows and left_pointer and right_pointer:
 		if _win_desktop_mouse_timer > 0.0:
 			_win_desktop_mouse_timer = maxf(0.0, _win_desktop_mouse_timer - delta)
@@ -648,11 +1195,10 @@ func _process(delta: float) -> void:
 		right_pointer.desktop_mouse_priority = desk_prio
 
 		var has_video := player_controller != null and player_controller._has_video_loaded
-		var is_kiosk := player_controller != null and player_controller.kiosk_mode_active
+		if _win_desktop_tex_rect != null and ui_anchor != null:
+			_win_desktop_tex_rect.modulate = Color.WHITE if ui_anchor.visible else Color(0.48, 0.52, 0.60, 1.0)
 		if not has_video:
 			_win_mouse_exit_hide_timer = -1.0
-			if (not is_kiosk) and ui_anchor != null and not ui_anchor.visible and player_controller != null:
-				player_controller.show_ui()
 		elif _win_mouse_exit_hide_timer >= 0.0:
 			if _win_mouse_in_window or ui_anchor == null or not ui_anchor.visible:
 				_win_mouse_exit_hide_timer = -1.0

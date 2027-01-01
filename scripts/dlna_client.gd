@@ -9,6 +9,7 @@ signal discovery_started
 signal servers_updated(servers: Array)
 signal discovery_finished(servers: Array)
 signal browse_completed(result: Dictionary)
+signal search_completed(result: Dictionary)
 signal status_message(msg: String)
 
 const SSDP_ADDR := "239.255.255.250"
@@ -23,7 +24,7 @@ const BROWSE_PAGE_SIZE := 500
 const BROWSE_MAX_ITEMS := 2000
 
 const VIDEO_EXTS := ["mp4", "mkv", "webm", "mov", "m4v", "avi", "ts", "m2ts", "flv", "wmv", "mpg", "mpeg", "3gp", "ogv"]
-const IMAGE_EXTS := ["jpg", "jpeg", "png"]
+const IMAGE_EXTS := ["jpg", "jpeg", "png", "heic", "heif"]
 const SUB_EXTS := ["srt", "vtt", "ass", "ssa"]
 
 var _discovering: bool = false
@@ -39,6 +40,10 @@ var _servers: Array = []
 var _browse_req_id: int = 0
 var _browse_http: HTTPRequest = null
 var _browse_state: Dictionary = {}
+
+var _search_req_id: int = 0
+var _search_http: HTTPRequest = null
+var _search_state: Dictionary = {}
 
 func _process(delta: float) -> void:
 	if not _discovering:
@@ -352,6 +357,138 @@ func _send_browse_page(req_id: int) -> void:
 			"items": [],
 		})
 
+func search(server: Dictionary, start_object_id: String, start_nav_stack: Array, query: String, include_images: bool = true) -> void:
+	var q_lower := query.strip_edges().to_lower()
+	var control_url := str(server.get("control_url", "")).strip_edges()
+	var service_type := str(server.get("service_type", "urn:schemas-upnp-org:service:ContentDirectory:1")).strip_edges()
+	if control_url.is_empty():
+		search_completed.emit({"ok": false, "source": "dlna", "query": query, "error": "Select a DLNA server first.", "items": []})
+		return
+	if q_lower.is_empty():
+		search_completed.emit({"ok": true, "source": "dlna", "query": query, "items": [], "truncated": false})
+		return
+
+	_search_req_id += 1
+	var req_id := _search_req_id
+	if _search_http != null and is_instance_valid(_search_http):
+		_search_http.cancel_request()
+		_search_http.queue_free()
+		_search_http = null
+
+	var base_stack: Array = []
+	for step in start_nav_stack:
+		if step is Dictionary:
+			base_stack.append(step.duplicate())
+	if base_stack.is_empty():
+		base_stack.append({"object_id": start_object_id, "id": start_object_id, "name": str(server.get("name", "DLNA")), "scroll": 0})
+
+	_search_state = {
+		"req_id": req_id,
+		"server": server.duplicate(),
+		"control_url": control_url,
+		"service_type": service_type,
+		"query": query,
+		"q_lower": q_lower,
+		"include_images": include_images,
+		"queue": [{"id": start_object_id, "rel": "", "stack": base_stack, "depth": 0}],
+		"visited": {},
+		"matches": [],
+		"folders_scanned": 0,
+		"truncated": false,
+	}
+	_search_next_folder(req_id)
+
+func _search_next_folder(req_id: int) -> void:
+	if req_id != _search_req_id:
+		return
+	var queue: Array = _search_state.get("queue", [])
+	var matches: Array = _search_state.get("matches", [])
+	var scanned: int = int(_search_state.get("folders_scanned", 0))
+	if queue.is_empty() or matches.size() >= 200 or scanned >= 60:
+		if not queue.is_empty() and (matches.size() >= 200 or scanned >= 60):
+			_search_state["truncated"] = true
+		matches.sort_custom(func(a, b): return str(a.get("name", "")).to_lower() < str(b.get("name", "")).to_lower())
+		search_completed.emit({
+			"ok": true,
+			"source": "dlna",
+			"query": str(_search_state.get("query", "")),
+			"items": matches,
+			"truncated": bool(_search_state.get("truncated", false)),
+		})
+		return
+
+	var cur: Dictionary = queue.pop_front()
+	var obj_id := str(cur.get("id", "0"))
+	var visited: Dictionary = _search_state.get("visited", {})
+	if visited.has(obj_id):
+		_search_next_folder(req_id)
+		return
+	visited[obj_id] = true
+	_search_state["folders_scanned"] = scanned + 1
+
+	var control_url := str(_search_state.get("control_url", ""))
+	var service_type := str(_search_state.get("service_type", "urn:schemas-upnp-org:service:ContentDirectory:1"))
+	var soap_body := build_browse_soap_body(service_type, obj_id, 0, BROWSE_PAGE_SIZE)
+	var headers := PackedStringArray([
+		"Content-Type: text/xml; charset=\"utf-8\"",
+		"SOAPACTION: \"%s#Browse\"" % service_type,
+		"Connection: close",
+	])
+	var http := HTTPRequest.new()
+	http.timeout = 8.0
+	add_child(http)
+	_search_http = http
+	http.request_completed.connect(func(result: int, response_code: int, _rh: PackedStringArray, body: PackedByteArray):
+		if _search_http == http:
+			_search_http = null
+		http.queue_free()
+		if req_id != _search_req_id:
+			return
+		if result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300:
+			var page := parse_browse_response(body.get_string_from_utf8())
+			if bool(page.get("ok", false)):
+				var q_lower: String = str(_search_state.get("q_lower", ""))
+				var inc_img: bool = bool(_search_state.get("include_images", true))
+				var cur_rel: String = str(cur.get("rel", ""))
+				var cur_stack: Array = cur.get("stack", [])
+				var cur_depth: int = int(cur.get("depth", 0))
+				for entry in page.get("items", []):
+					if not (entry is Dictionary):
+						continue
+					var d: Dictionary = entry
+					var nm := str(d.get("name", ""))
+					if bool(d.get("is_dir", false)):
+						if cur_depth < 6:
+							var child_id := str(d.get("object_id", ""))
+							var next_rel := nm if cur_rel.is_empty() else (cur_rel + "/" + nm)
+							var next_stack := cur_stack.duplicate()
+							next_stack.append({"object_id": child_id, "id": child_id, "name": nm, "scroll": 0})
+							queue.append({"id": child_id, "rel": next_rel, "stack": next_stack, "depth": cur_depth + 1})
+					else:
+						var is_img := bool(d.get("is_image", false))
+						if (not is_img or inc_img) and nm.to_lower().find(q_lower) >= 0:
+							matches.append({
+								"name": nm,
+								"url": str(d.get("url", "")),
+								"object_id": str(d.get("object_id", "")),
+								"parent_object_id": obj_id,
+								"nav_stack": cur_stack.duplicate(),
+								"rel_folder": cur_rel,
+								"is_image": is_img,
+								"size": int(d.get("size", 0)),
+							})
+							if matches.size() >= 200:
+								_search_state["truncated"] = true
+								break
+		_search_next_folder(req_id)
+	)
+	var err := http.request(control_url, headers, HTTPClient.METHOD_POST, soap_body)
+	if err != OK:
+		if _search_http == http:
+			_search_http = null
+		http.queue_free()
+		_search_next_folder(req_id)
+
 # --- STATIC XML & URL HELPERS (unit-testable headless) ---
 
 static func build_browse_soap_body(service_type: String, object_id: String, start_index: int, requested_count: int) -> String:
@@ -566,6 +703,7 @@ static func parse_didl_lite(didl_xml: String) -> Array:
 	var entry_id := ""
 	var entry_title := ""
 	var entry_class := ""
+	var entry_date := ""
 	var entry_child_count := -1
 	var entry_resources: Array = []
 	var entry_sub_url := ""
@@ -584,6 +722,7 @@ static func parse_didl_lite(didl_xml: String) -> Array:
 				entry_id = str(cur_attrs.get("id", ""))
 				entry_title = ""
 				entry_class = ""
+				entry_date = ""
 				var cc := str(cur_attrs.get("childcount", ""))
 				entry_child_count = int(cc) if cc.is_valid_int() else -1
 			elif tag == "item":
@@ -592,6 +731,7 @@ static func parse_didl_lite(didl_xml: String) -> Array:
 				entry_id = str(cur_attrs.get("id", ""))
 				entry_title = ""
 				entry_class = ""
+				entry_date = ""
 				entry_resources = []
 				entry_sub_url = ""
 				entry_sub_name = ""
@@ -611,11 +751,15 @@ static func parse_didl_lite(didl_xml: String) -> Array:
 					entry_title += txt
 				elif cur_tag == "class":
 					entry_class = txt
+				elif cur_tag == "date" and entry_date.is_empty():
+					entry_date = txt
 			elif in_item:
 				if cur_tag == "title":
 					entry_title += txt
 				elif cur_tag == "class":
 					entry_class = txt
+				elif cur_tag == "date" and entry_date.is_empty():
+					entry_date = txt
 				elif cur_tag == "res":
 					if txt.begins_with("http://") or txt.begins_with("https://"):
 						entry_resources.append({
@@ -642,10 +786,11 @@ static func parse_didl_lite(didl_xml: String) -> Array:
 						"object_id": entry_id,
 						"name": entry_title if not entry_title.is_empty() else ("Folder " + entry_id),
 						"child_count": entry_child_count,
+						"mtime": _parse_iso_date_to_unix(entry_date),
 					})
 				in_container = false
 			elif tag == "item" and in_item:
-				var media_entry := _finalize_media_item(entry_id, entry_title, entry_class, entry_resources, entry_sub_url, entry_sub_name)
+				var media_entry := _finalize_media_item(entry_id, entry_title, entry_class, entry_resources, entry_sub_url, entry_sub_name, _parse_iso_date_to_unix(entry_date))
 				if not media_entry.is_empty():
 					results.append(media_entry)
 				in_item = false
@@ -686,7 +831,8 @@ static func _finalize_media_item(
 	upnp_class: String,
 	resources: Array,
 	sub_url: String,
-	sub_name: String
+	sub_name: String,
+	mtime_unix: int = 0
 ) -> Dictionary:
 	if resources.is_empty():
 		return {}
@@ -724,7 +870,7 @@ static func _finalize_media_item(
 			continue
 
 		var looks_video := mime.begins_with("video/") or ext in VIDEO_EXTS
-		var looks_image := mime in ["image/jpeg", "image/jpg", "image/png"] or ext in IMAGE_EXTS
+		var looks_image := mime in ["image/jpeg", "image/jpg", "image/png", "image/heic", "image/heif"] or ext in IMAGE_EXTS
 
 		# Unknown mime with videoItem class: treat non-thumbnail <res> as video.
 		if not looks_video and not looks_image and is_video_class and not is_thumb and not mime.begins_with("image/"):
@@ -778,7 +924,9 @@ static func _finalize_media_item(
 	var chosen_mime := _extract_mime_from_protocol_info(chosen_proto)
 	var chosen_ext := _guess_ext_from_url(chosen_url)
 	if is_image and chosen_ext.is_empty():
-		if "png" in chosen_mime:
+		if "heic" in chosen_mime or "heif" in chosen_mime:
+			chosen_ext = "heic"
+		elif "png" in chosen_mime:
 			chosen_ext = "png"
 		else:
 			chosen_ext = "jpg"
@@ -797,6 +945,7 @@ static func _finalize_media_item(
 		"url": chosen_url,
 		"ext": chosen_ext,
 		"size": int(chosen.get("size", 0)),
+		"mtime": mtime_unix,
 		"duration": str(chosen.get("duration", "")),
 		"resolution": str(chosen.get("resolution", "")),
 		"subtitle_url": found_sub_url,
@@ -809,3 +958,16 @@ static func _parse_resolution_pixels(res_str: String) -> int:
 	if parts.size() == 2 and parts[0].is_valid_int() and parts[1].is_valid_int():
 		return int(parts[0]) * int(parts[1])
 	return 0
+
+static func _parse_iso_date_to_unix(raw: String) -> int:
+	var s := raw.strip_edges()
+	if s.is_empty():
+		return 0
+	var z_idx := s.find("Z")
+	if z_idx > 0:
+		s = s.left(z_idx)
+	var dot_idx := s.find(".")
+	if dot_idx > 0:
+		s = s.left(dot_idx)
+	var ts := int(Time.get_unix_time_from_datetime_string(s))
+	return maxi(0, ts)

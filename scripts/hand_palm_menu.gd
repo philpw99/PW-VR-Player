@@ -16,6 +16,9 @@ signal next_video_pressed
 signal passthrough_toggled
 signal center_ui_pressed
 signal show_ui_pressed
+signal screen_size_changed(val: float)
+signal screen_pos_y_changed(deg: float)
+signal subtitle_pos_y_changed(deg: float)
 
 @export var xr_origin: XROrigin3D
 @export var xr_camera: XRCamera3D
@@ -26,21 +29,32 @@ const SEEK_FORWARD_MS := 30000
 const PINCH_ON_DIST := 0.026
 const PINCH_OFF_DIST := 0.042
 
-# Compact 3-row dock (~22.8 x 11.4 cm)
-const DOCK_SIZE := Vector3(0.228, 0.114, 0.009)
+# Compact 6-row dock (~22.8 x 18.4 cm): seek bar + 5 playback + 3 utility + 3 sliders
+const DOCK_SIZE := Vector3(0.228, 0.184, 0.009)
 const SEEK_BAR_WIDTH := 0.200
 const SEEK_BAR_HEIGHT := 0.009
-const SEEK_BAR_Y := 0.032
+const SEEK_BAR_Y := 0.067
 const SEEK_BAR_Z := 0.008
 const SEEK_THUMB_SIZE := Vector3(0.010, 0.018, 0.010)
-const BTN_ROW_Y := -0.001
+const BTN_ROW_Y := 0.034
 const BTN_SIZE := Vector3(0.038, 0.038, 0.010)
 const BTN_SPACING := 0.043
-const UTIL_ROW_Y := -0.038
+const UTIL_ROW_Y := -0.003
 const UTIL_BTN_SIZE := Vector3(0.066, 0.025, 0.009)
 const UTIL_BTN_SPACING := 0.071
 const BTN_REST_Z := 0.010
 const BTN_PRESS_Z := 0.004
+
+# Tactile adjustment sliders below utility buttons
+const SLIDER_DIVIDER_Y := -0.021
+const SLIDER_ROW_Y := [-0.033, -0.055, -0.077]
+const SLIDER_TRACK_LEFT := -0.044
+const SLIDER_TRACK_RIGHT := 0.072
+const SLIDER_TRACK_WIDTH := 0.116
+const SLIDER_TRACK_CENTER_X := 0.014
+const SLIDER_TRACK_HEIGHT := 0.008
+const SLIDER_Z := 0.008
+const SLIDER_THUMB_SIZE := Vector3(0.009, 0.016, 0.010)
 
 const OPEN_HOLD_SEC := 0.14
 const CLOSE_GRACE_SEC := 0.25
@@ -60,6 +74,11 @@ var _seek_fill_mesh: MeshInstance3D
 var _seek_fill_mat: StandardMaterial3D
 var _seek_thumb_mesh: MeshInstance3D
 var _seek_thumb_mat: StandardMaterial3D
+
+# Bottom 3 tactile sliders: Screen Size, Screen Y, Subtitle Y
+var _sliders: Array[Dictionary] = []
+var _active_slider: int = -1
+var _hover_slider: int = -1
 
 var _is_playing: bool = false
 var _passthrough_on: bool = true
@@ -93,12 +112,189 @@ const COL_SEEK_FILL_ACTIVE := Color(0.32, 0.94, 0.68, 1.0)
 const COL_SEEK_THUMB := Color(0.95, 0.98, 1.0, 1.0)
 const COL_SEEK_THUMB_HOVER := Color(0.45, 0.92, 1.0, 1.0)
 const COL_SEEK_THUMB_DRAG := Color(0.30, 0.96, 0.65, 1.0)
+const COL_SLIDER_TRACK := Color(0.14, 0.20, 0.30, 0.96)
+const COL_SLIDER_TRACK_DISABLED := Color(0.10, 0.13, 0.18, 0.60)
+const COL_SLIDER_FILL_DISABLED := Color(0.28, 0.33, 0.42, 0.50)
+const COL_SLIDER_THUMB_DISABLED := Color(0.42, 0.46, 0.54, 0.55)
+const COL_LABEL_ENABLED := Color(0.84, 0.93, 1.0, 1.0)
+const COL_LABEL_DISABLED := Color(0.44, 0.49, 0.58, 0.55)
 
 func _ready() -> void:
 	_is_windows = (OS.get_name() == "Windows")
 	_build_visuals()
 	_refresh_seek_bar_visuals()
 	_refresh_passthrough_visual()
+	_refresh_all_sliders()
+
+func set_slider_states(flat_video_active: bool, screen_scale: float, screen_pos_y_deg: float, subtitle_active: bool, subtitle_pos_deg: float) -> void:
+	if _sliders.size() < 3:
+		return
+	var s0 := _sliders[0]
+	s0["enabled"] = flat_video_active
+	if _active_slider != 0:
+		s0["value"] = clampf(screen_scale, float(s0["min"]), float(s0["max"]))
+	var s1 := _sliders[1]
+	s1["enabled"] = true
+	if _active_slider != 1:
+		s1["value"] = clampf(screen_pos_y_deg, float(s1["min"]), float(s1["max"]))
+	var s2 := _sliders[2]
+	s2["enabled"] = subtitle_active
+	if _active_slider != 2:
+		s2["value"] = clampf(subtitle_pos_deg, float(s2["min"]), float(s2["max"]))
+	if _active_slider >= 0 and not bool(_sliders[_active_slider]["enabled"]):
+		_active_slider = -1
+	_refresh_all_sliders()
+
+func _format_slider_value(id: String, val: float) -> String:
+	if id == "screen_size":
+		return "%d%%" % int(round(val * 100.0))
+	var deg_i := int(round(val))
+	return "+%d°" % deg_i if deg_i > 0 else "%d°" % deg_i
+
+func _refresh_all_sliders() -> void:
+	for i in range(_sliders.size()):
+		_refresh_slider_visual(i)
+
+func _refresh_slider_visual(idx: int) -> void:
+	if idx < 0 or idx >= _sliders.size():
+		return
+	var s := _sliders[idx]
+	var is_on: bool = bool(s["enabled"])
+	var is_drag: bool = (idx == _active_slider) and is_on
+	var is_hov: bool = (idx == _hover_slider) and is_on
+	var min_v: float = float(s["min"])
+	var max_v: float = float(s["max"])
+	var val: float = clampf(float(s["value"]), min_v, max_v)
+	var ratio := clampf((val - min_v) / maxf(0.0001, max_v - min_v), 0.0, 1.0)
+	var y: float = float(s["y"])
+
+	var title_lbl: Label3D = s["title_lbl"]
+	var val_lbl: Label3D = s["val_lbl"]
+	var track_mat: StandardMaterial3D = s["track_mat"]
+	var fill_mesh: MeshInstance3D = s["fill_mesh"]
+	var fill_mat: StandardMaterial3D = s["fill_mat"]
+	var thumb_mesh: MeshInstance3D = s["thumb_mesh"]
+	var thumb_mat: StandardMaterial3D = s["thumb_mat"]
+
+	title_lbl.modulate = COL_LABEL_ENABLED if is_on else COL_LABEL_DISABLED
+	val_lbl.text = _format_slider_value(str(s["id"]), val)
+	val_lbl.modulate = COL_LABEL_ENABLED if is_on else COL_LABEL_DISABLED
+	track_mat.albedo_color = COL_SLIDER_TRACK if is_on else COL_SLIDER_TRACK_DISABLED
+
+	var fill_w := maxf(0.002, SLIDER_TRACK_WIDTH * ratio)
+	fill_mesh.visible = (ratio > 0.001)
+	fill_mesh.scale = Vector3(fill_w / SLIDER_TRACK_WIDTH, 1.0, 1.0)
+	fill_mesh.position = Vector3(SLIDER_TRACK_LEFT + fill_w * 0.5, y, SLIDER_Z + 0.0012)
+	if not is_on:
+		fill_mat.albedo_color = COL_SLIDER_FILL_DISABLED
+	elif is_drag:
+		fill_mat.albedo_color = COL_SEEK_FILL_ACTIVE
+	else:
+		fill_mat.albedo_color = COL_SEEK_FILL
+
+	var thumb_x := SLIDER_TRACK_LEFT + SLIDER_TRACK_WIDTH * ratio
+	thumb_mesh.position = Vector3(thumb_x, y, SLIDER_Z + 0.0032)
+	var sc := 1.25 if is_drag else (1.12 if is_hov else 1.0)
+	thumb_mesh.scale = Vector3(sc, sc, 1.0)
+	if not is_on:
+		thumb_mat.albedo_color = COL_SLIDER_THUMB_DISABLED
+	elif is_drag:
+		thumb_mat.albedo_color = COL_SEEK_THUMB_DRAG
+	elif is_hov:
+		thumb_mat.albedo_color = COL_SEEK_THUMB_HOVER
+	else:
+		thumb_mat.albedo_color = COL_SEEK_THUMB
+
+func _add_tactile_slider(id: String, title_txt: String, pos_y: float, min_v: float, max_v: float, step_v: float, init_v: float) -> void:
+	var title_lbl := Label3D.new()
+	title_lbl.text = title_txt
+	title_lbl.font_size = 28
+	title_lbl.pixel_size = 0.00023
+	title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	title_lbl.position = Vector3(-0.105, pos_y, SLIDER_Z + 0.002)
+	title_lbl.shaded = false
+	title_lbl.modulate = COL_LABEL_ENABLED
+	title_lbl.outline_size = 3
+	title_lbl.outline_modulate = Color(0.02, 0.04, 0.08, 0.85)
+	title_lbl.render_priority = 22
+	title_lbl.outline_render_priority = 21
+	title_lbl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_menu_root.add_child(title_lbl)
+
+	var track_mat := StandardMaterial3D.new()
+	track_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	track_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	track_mat.albedo_color = COL_SLIDER_TRACK
+	track_mat.render_priority = 20
+
+	var track_box := BoxMesh.new()
+	track_box.size = Vector3(SLIDER_TRACK_WIDTH, SLIDER_TRACK_HEIGHT, 0.005)
+	var track_inst := MeshInstance3D.new()
+	track_inst.mesh = track_box
+	track_inst.material_override = track_mat
+	track_inst.position = Vector3(SLIDER_TRACK_CENTER_X, pos_y, SLIDER_Z)
+	track_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_menu_root.add_child(track_inst)
+
+	var fill_mat := StandardMaterial3D.new()
+	fill_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fill_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fill_mat.albedo_color = COL_SEEK_FILL
+	fill_mat.render_priority = 21
+
+	var fill_box := BoxMesh.new()
+	fill_box.size = Vector3(SLIDER_TRACK_WIDTH, SLIDER_TRACK_HEIGHT, 0.0055)
+	var fill_mesh := MeshInstance3D.new()
+	fill_mesh.mesh = fill_box
+	fill_mesh.material_override = fill_mat
+	fill_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_menu_root.add_child(fill_mesh)
+
+	var thumb_mat := StandardMaterial3D.new()
+	thumb_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	thumb_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	thumb_mat.albedo_color = COL_SEEK_THUMB
+	thumb_mat.render_priority = 23
+
+	var thumb_box := BoxMesh.new()
+	thumb_box.size = SLIDER_THUMB_SIZE
+	var thumb_mesh := MeshInstance3D.new()
+	thumb_mesh.mesh = thumb_box
+	thumb_mesh.material_override = thumb_mat
+	thumb_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_menu_root.add_child(thumb_mesh)
+
+	var val_lbl := Label3D.new()
+	val_lbl.text = _format_slider_value(id, init_v)
+	val_lbl.font_size = 26
+	val_lbl.pixel_size = 0.00023
+	val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	val_lbl.position = Vector3(0.106, pos_y, SLIDER_Z + 0.002)
+	val_lbl.shaded = false
+	val_lbl.modulate = COL_LABEL_ENABLED
+	val_lbl.outline_size = 3
+	val_lbl.outline_modulate = Color(0.02, 0.04, 0.08, 0.85)
+	val_lbl.render_priority = 22
+	val_lbl.outline_render_priority = 21
+	val_lbl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_menu_root.add_child(val_lbl)
+
+	_sliders.append({
+		"id": id,
+		"y": pos_y,
+		"min": min_v,
+		"max": max_v,
+		"step": step_v,
+		"value": init_v,
+		"enabled": (id == "screen_y"),
+		"title_lbl": title_lbl,
+		"val_lbl": val_lbl,
+		"track_mat": track_mat,
+		"fill_mesh": fill_mesh,
+		"fill_mat": fill_mat,
+		"thumb_mesh": thumb_mesh,
+		"thumb_mat": thumb_mat,
+	})
 
 func set_playing_state(playing: bool) -> void:
 	_is_playing = playing
@@ -284,7 +480,7 @@ func _build_visuals() -> void:
 	_time_label.text = "00:00 / 00:00"
 	_time_label.font_size = 34
 	_time_label.pixel_size = 0.00023
-	_time_label.position = Vector3(0.0, 0.0465, SEEK_BAR_Z + 0.002)
+	_time_label.position = Vector3(0.0, SEEK_BAR_Y + 0.0145, SEEK_BAR_Z + 0.002)
 	_time_label.shaded = false
 	_time_label.modulate = Color(0.84, 0.93, 1.0, 1.0)
 	_time_label.outline_size = 4
@@ -344,11 +540,31 @@ func _build_visuals() -> void:
 	_add_tactile_button("fwd", BTN_SPACING, BTN_ROW_Y, BTN_SIZE, COL_BTN_NORMAL, "⏩", 46, 0.00024, "+30s")
 	_add_tactile_button("next", BTN_SPACING * 2.0, BTN_ROW_Y, BTN_SIZE, COL_BTN_NORMAL, "⏭", 46, 0.00024, "Next")
 
-	# --- Row 3 (Bottom): Passthrough Toggle + Center + Show UI ---
+	# --- Row 3 (Utility): Passthrough Toggle + Center + Show UI ---
 	_pt_btn_idx = _buttons.size()
 	_add_tactile_button("passthrough", -UTIL_BTN_SPACING, UTIL_ROW_Y, UTIL_BTN_SIZE, COL_BTN_TOGGLE_ON if _passthrough_on else COL_BTN_NORMAL, "Passthrough", 30, 0.00025)
 	_add_tactile_button("center_ui", 0.0, UTIL_ROW_Y, UTIL_BTN_SIZE, COL_BTN_NORMAL, "Center", 30, 0.00026)
 	_add_tactile_button("show_ui", UTIL_BTN_SPACING, UTIL_ROW_Y, UTIL_BTN_SIZE, COL_BTN_NORMAL, "Show UI", 30, 0.00026)
+
+	# Subtle divider between buttons and adjustment sliders
+	var div_mat := StandardMaterial3D.new()
+	div_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	div_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	div_mat.albedo_color = Color(0.32, 0.62, 0.88, 0.40)
+	div_mat.render_priority = 20
+	var div_box := BoxMesh.new()
+	div_box.size = Vector3(0.204, 0.0014, 0.002)
+	var div_inst := MeshInstance3D.new()
+	div_inst.mesh = div_box
+	div_inst.material_override = div_mat
+	div_inst.position = Vector3(0.0, SLIDER_DIVIDER_Y, SLIDER_Z)
+	div_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_menu_root.add_child(div_inst)
+
+	# --- Rows 4-6: Screen Size, Screen Y (Flat video only), Subtitle Y (when subtitle active) ---
+	_add_tactile_slider("screen_size", "Screen Size", SLIDER_ROW_Y[0], 0.6, 2.0, 0.05, 1.0)
+	_add_tactile_slider("screen_y", "Screen Y", SLIDER_ROW_Y[1], -60.0, 60.0, 1.0, 0.0)
+	_add_tactile_slider("subtitle_y", "Subtitle Y", SLIDER_ROW_Y[2], -80.0, 80.0, 1.0, -12.0)
 
 	# Right index fingertip tactile cursor dot (shown only when near the quick menu)
 	_finger_dot_mat = StandardMaterial3D.new()
@@ -502,6 +718,8 @@ func _hide_menu() -> void:
 	_hover_btn = -1
 	_latched_btn = -1
 	_seek_bar_hover = false
+	_active_slider = -1
+	_hover_slider = -1
 	_right_near_menu = false
 	if _menu_root:
 		_menu_root.visible = false
@@ -512,6 +730,7 @@ func _hide_menu() -> void:
 		holder.position.z = BTN_REST_Z
 		var mat: StandardMaterial3D = b["mat"]
 		mat.albedo_color = b["base_col"]
+	_refresh_all_sliders()
 
 func _process_right_finger_poke(origin_xf: Transform3D) -> void:
 	var right_tracker := XRServer.get_tracker(&"/user/hand_tracker/right") as XRHandTracker
@@ -528,7 +747,7 @@ func _process_right_finger_poke(origin_xf: Transform3D) -> void:
 	var tip_world := (origin_xf * right_tracker.get_hand_joint_transform(XRHandTracker.HAND_JOINT_INDEX_FINGER_TIP)).origin
 	var local_tip := _menu_root.global_transform.affine_inverse() * tip_world
 	var dist_to_menu := local_tip.length()
-	_right_near_menu = dist_to_menu < 0.18
+	_right_near_menu = dist_to_menu < 0.22
 
 	_finger_dot.visible = _right_near_menu
 	if _right_near_menu:
@@ -537,7 +756,7 @@ func _process_right_finger_poke(origin_xf: Transform3D) -> void:
 	# --- 1. Top Time Seeking Bar Poke & Scrub ---
 	var in_seek_xy := absf(local_tip.x) <= (SEEK_BAR_WIDTH * 0.5 + 0.012) and absf(local_tip.y - SEEK_BAR_Y) <= 0.016
 	var in_seek_hover := in_seek_xy and local_tip.z >= -0.036 and local_tip.z <= 0.048
-	_seek_bar_hover = in_seek_hover
+	_seek_bar_hover = in_seek_hover and _active_slider == -1
 
 	if _seeking_bar:
 		var still_touching := local_tip.z >= -0.045 and local_tip.z <= 0.026 and absf(local_tip.y - SEEK_BAR_Y) <= 0.030 and absf(local_tip.x) <= (SEEK_BAR_WIDTH * 0.5 + 0.026)
@@ -546,16 +765,42 @@ func _process_right_finger_poke(origin_xf: Transform3D) -> void:
 			_refresh_seek_bar_visuals()
 		else:
 			_commit_seek_bar_if_active()
-	elif in_seek_hover and _latched_btn == -1 and local_tip.z <= 0.016 and _dur_ms > 0:
+	elif _seek_bar_hover and _latched_btn == -1 and _active_slider == -1 and local_tip.z <= 0.016 and _dur_ms > 0:
 		_seeking_bar = true
 		_seek_preview_ratio = clampf((local_tip.x + SEEK_BAR_WIDTH * 0.5) / SEEK_BAR_WIDTH, 0.0, 1.0)
 		_refresh_seek_bar_visuals()
 	else:
 		_refresh_seek_bar_visuals()
 
+	# --- 1b. Bottom 3 Adjustment Sliders (Screen Size, Screen Y, Subtitle Y) ---
+	var found_slider_hover := -1
+	if not _seeking_bar and local_tip.z >= -0.036 and local_tip.z <= 0.048:
+		for i in range(_sliders.size()):
+			var s := _sliders[i]
+			if not bool(s["enabled"]):
+				continue
+			var sy: float = float(s["y"])
+			if local_tip.x >= (SLIDER_TRACK_LEFT - 0.010) and local_tip.x <= (SLIDER_TRACK_RIGHT + 0.010) and absf(local_tip.y - sy) <= 0.0105:
+				found_slider_hover = i
+				break
+	_hover_slider = found_slider_hover
+
+	if _active_slider != -1:
+		var s := _sliders[_active_slider]
+		var sy: float = float(s["y"])
+		var still_on := bool(s["enabled"]) and local_tip.z >= -0.045 and local_tip.z <= 0.026 and absf(local_tip.y - sy) <= 0.022 and local_tip.x >= (SLIDER_TRACK_LEFT - 0.022) and local_tip.x <= (SLIDER_TRACK_RIGHT + 0.022)
+		if still_on:
+			_apply_slider_poke(_active_slider, local_tip.x)
+		else:
+			_active_slider = -1
+	elif found_slider_hover != -1 and _latched_btn == -1 and not _seeking_bar and local_tip.z <= 0.016:
+		_active_slider = found_slider_hover
+		_apply_slider_poke(_active_slider, local_tip.x)
+	_refresh_all_sliders()
+
 	# --- 2. Playback & Utility Tactile Buttons ---
 	var found_hover := -1
-	if not _seeking_bar and local_tip.z >= -0.035 and local_tip.z <= 0.048:
+	if not _seeking_bar and _active_slider == -1 and local_tip.z >= -0.035 and local_tip.z <= 0.048:
 		for i in range(_buttons.size()):
 			var b := _buttons[i]
 			var bx: float = float(b["x"])
@@ -598,18 +843,45 @@ func _process_right_finger_poke(origin_xf: Transform3D) -> void:
 			mat.albedo_color = b["base_col"]
 
 	if _right_near_menu:
-		if _latched_btn != -1 or _seeking_bar:
+		if _latched_btn != -1 or _seeking_bar or _active_slider != -1:
 			_finger_dot_mat.albedo_color = Color(0.28, 1.0, 0.62, 1.0)
-		elif found_hover != -1 or _seek_bar_hover:
+		elif found_hover != -1 or _seek_bar_hover or _hover_slider != -1:
 			_finger_dot_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.98)
 		else:
 			_finger_dot_mat.albedo_color = Color(0.35, 0.92, 1.0, 0.80)
+
+func _apply_slider_poke(idx: int, local_x: float) -> void:
+	if idx < 0 or idx >= _sliders.size():
+		return
+	var s := _sliders[idx]
+	if not bool(s["enabled"]):
+		return
+	var ratio := clampf((local_x - SLIDER_TRACK_LEFT) / SLIDER_TRACK_WIDTH, 0.0, 1.0)
+	var min_v: float = float(s["min"])
+	var max_v: float = float(s["max"])
+	var step_v: float = float(s["step"])
+	var raw_val := lerpf(min_v, max_v, ratio)
+	var new_val := clampf(snappedf(raw_val, step_v), min_v, max_v)
+	if absf(new_val) < step_v * 0.25:
+		new_val = 0.0
+	if absf(new_val - float(s["value"])) < step_v * 0.25:
+		return
+	s["value"] = new_val
+	var sid := str(s["id"])
+	if sid == "screen_size":
+		screen_size_changed.emit(new_val)
+	elif sid == "screen_y":
+		screen_pos_y_changed.emit(new_val)
+	elif sid == "subtitle_y":
+		subtitle_pos_y_changed.emit(new_val)
 
 func _reset_poke_visuals() -> void:
 	_right_near_menu = false
 	_hover_btn = -1
 	_latched_btn = -1
 	_seek_bar_hover = false
+	_active_slider = -1
+	_hover_slider = -1
 	if _finger_dot:
 		_finger_dot.visible = false
 	for b in _buttons:
@@ -619,6 +891,7 @@ func _reset_poke_visuals() -> void:
 		var flash: float = float(b["flash"])
 		mat.albedo_color = COL_BTN_PRESSED if flash > 0.0 else b["base_col"]
 	_refresh_seek_bar_visuals()
+	_refresh_all_sliders()
 
 func _fire_button_action(btn_id: String) -> void:
 	match btn_id:

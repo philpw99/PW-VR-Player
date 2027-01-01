@@ -16,16 +16,6 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-feature tools:node="replace" android:name="android.hardware.vulkan.level" android:required="false" android:version="1" />
     <uses-feature tools:node="replace" android:name="android.hardware.vulkan.version" android:required="false" android:version="0x401000" />
-<!-- Start of manifest element contents from GodotOpenXRMeta -->
-    <uses-permission android:name="com.oculus.permission.EYE_TRACKING" />
-    <uses-feature android:name="oculus.software.eye_tracking" android:required="false" />
-    <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
-    <uses-feature tools:node="replace" android:name="oculus.software.handtracking" android:required="false" />
-    <uses-feature tools:node="replace" android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
-    <uses-permission android:name="com.oculus.permission.RENDER_MODEL" />
-    <uses-feature tools:node="replace" android:name="com.oculus.feature.RENDER_MODEL" android:required="false" />
-
-<!-- End of manifest element contents from GodotOpenXRMeta -->
 <!-- Start of manifest element contents from OpenXRExportPlugin -->
 
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
@@ -57,23 +47,15 @@
 
         <meta-data tools:node="replace" android:name="org.godotengine.rendering.method" android:value="mobile" />
         <meta-data tools:node="replace" android:name="org.godotengine.editor.version" android:value="4.7.2.stable" />
-<!-- Start of manifest application element contents from GodotOpenXRMeta -->
-        <meta-data tools:node="replace" android:name="com.oculus.supportedDevices" android:value="quest2|quest3|quest3s|questpro" />
-        <meta-data tools:node="replace" android:name="com.oculus.handtracking.frequency" android:value="LOW" />
-        <meta-data tools:node="replace" android:name="com.oculus.handtracking.version" android:value="V2.0" />
+<!-- Start of manifest application element contents from GodotOpenXRPico -->
+        <meta-data tools:node="replace" android:name="handtracking" android:value="1" />
 
-<!-- End of manifest application element contents from GodotOpenXRMeta -->
+<!-- End of manifest application element contents from GodotOpenXRPico -->
         <activity android:name=".GodotApp" tools:replace="android:screenOrientation,android:excludeFromRecents,android:resizeableActivity" tools:node="mergeOnlyAttributes" android:excludeFromRecents="false" android:screenOrientation="landscape" android:resizeableActivity="true">
-<!-- Start of manifest activity element contents from GodotOpenXRMeta -->
+<!-- Start of manifest activity element contents from GodotOpenXRPico -->
 
 				<intent-filter>
 					<action android:name="android.intent.action.MAIN" />
-
-					<category android:name="android.intent.category.DEFAULT" />
-
-					<!-- Enable access to OpenXR on Oculus mobile devices, no-op on other Android
-					platforms. -->
-					<category android:name="com.oculus.intent.category.VR" />
 
 					<!-- OpenXR category tag to indicate the activity starts in an immersive OpenXR mode.
 					See https://registry.khronos.org/OpenXR/specs/1.0/html/xrspec.html#android-runtime-category. -->
@@ -83,7 +65,7 @@
 
 				</intent-filter>
 
-<!-- End of manifest activity element contents from GodotOpenXRMeta -->
+<!-- End of manifest activity element contents from GodotOpenXRPico -->
 <!-- Start of manifest activity element contents from OpenXRExportPlugin -->
 
             <intent-filter>
@@ -106,16 +88,10 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-<!-- Start of manifest activity element contents from GodotOpenXRMeta -->
+<!-- Start of manifest activity element contents from GodotOpenXRPico -->
 
 				<intent-filter>
 					<action android:name="android.intent.action.MAIN" />
-
-					<category android:name="android.intent.category.DEFAULT" />
-
-					<!-- Enable access to OpenXR on Oculus mobile devices, no-op on other Android
-					platforms. -->
-					<category android:name="com.oculus.intent.category.VR" />
 
 					<!-- OpenXR category tag to indicate the activity starts in an immersive OpenXR mode.
 					See https://registry.khronos.org/OpenXR/specs/1.0/html/xrspec.html#android-runtime-category. -->
@@ -125,7 +101,7 @@
 
 				</intent-filter>
 
-<!-- End of manifest activity element contents from GodotOpenXRMeta -->
+<!-- End of manifest activity element contents from GodotOpenXRPico -->
 <!-- Start of manifest activity element contents from OpenXRExportPlugin -->
 
             <intent-filter>

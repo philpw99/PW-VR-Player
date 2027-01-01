@@ -31,6 +31,7 @@ class StereoSurfaceRenderer {
         const val MODE_MONO = 0
         const val MODE_SBS = 1
         const val MODE_TB = 2
+        const val MODE_FS = 3
 
         private const val VERTEX_SHADER = """
             precision highp float;
@@ -253,8 +254,12 @@ class StereoSurfaceRenderer {
     @Volatile var saturation: Float = 1.0f
     @Volatile var horizOffset: Float = 0.0f
     @Volatile var zoom: Float = 1.0f
+    @Volatile private var videoFrameRate: Float = 0.0f
     @Volatile private var frameAvailable = false
     @Volatile private var hasFrame = false
+    private var fsFrameCounter: Long = 0L
+    private var fsLastTsNs: Long = Long.MIN_VALUE
+    private var fsBothEyesPrimed: Boolean = false
 
     @Volatile private var videoWidth = 1920
     @Volatile private var videoHeight = 1080
@@ -344,6 +349,18 @@ class StereoSurfaceRenderer {
         }
     }
 
+    fun setVideoFrameRate(fps: Float) {
+        videoFrameRate = if (fps > 1.0f && fps <= 240.0f) fps else 0.0f
+    }
+
+    fun resetFrameSequential() {
+        handler?.post {
+            fsFrameCounter = 0L
+            fsLastTsNs = Long.MIN_VALUE
+            fsBothEyesPrimed = false
+        }
+    }
+
     fun requestRedraw() {
         handler?.post {
             if (inputTexture != null && program != 0 && hasFrame) {
@@ -358,6 +375,9 @@ class StereoSurfaceRenderer {
         val h = handler ?: return
         val latch = CountDownLatch(1)
         h.post {
+            fsFrameCounter = 0L
+            fsLastTsNs = Long.MIN_VALUE
+            fsBothEyesPrimed = false
             try {
                 if (leftEglSurface != EGL14.EGL_NO_SURFACE && leftOutputSurface?.isValid == true) {
                     if (EGL14.eglMakeCurrent(eglDisplay, leftEglSurface, leftEglSurface, eglContext)) {
@@ -489,6 +509,7 @@ class StereoSurfaceRenderer {
         if (released || eglDisplay == EGL14.EGL_NO_DISPLAY) return
 
         EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)
+        val isNewFrame = frameAvailable
         if (frameAvailable) {
             frameAvailable = false
             try {
@@ -501,6 +522,50 @@ class StereoSurfaceRenderer {
             }
         }
         if (!hasFrame) return
+
+        val hOff = horizOffset
+        if (stereoMode == MODE_FS) {
+            if (isNewFrame) {
+                val tsNs = st.timestamp
+                if (fsLastTsNs == Long.MIN_VALUE || tsNs <= fsLastTsNs || (tsNs - fsLastTsNs) > 500_000_000L) {
+                    fsFrameCounter = 0L
+                    fsBothEyesPrimed = false
+                } else {
+                    val dtNs = tsNs - fsLastTsNs
+                    val fps = videoFrameRate
+                    val step = if (fps > 1.0f) {
+                        val frameDurNs = 1_000_000_000.0 / fps.toDouble()
+                        kotlin.math.round(dtNs.toDouble() / frameDurNs).toLong().coerceIn(1L, 8L)
+                    } else {
+                        1L
+                    }
+                    fsFrameCounter += step
+                }
+                fsLastTsNs = tsNs
+            }
+            var isRightEye = (fsFrameCounter and 1L) != 0L
+            if (swapEyes) {
+                isRightEye = !isRightEye
+            }
+            if (!fsBothEyesPrimed) {
+                if (leftEglSurface != EGL14.EGL_NO_SURFACE && leftOutputSurface?.isValid == true) {
+                    renderToSurface(leftEglSurface, 0.0f, 0.0f, 1.0f, 1.0f, hOff)
+                }
+                if (rightEglSurface != EGL14.EGL_NO_SURFACE && rightOutputSurface?.isValid == true) {
+                    renderToSurface(rightEglSurface, 0.0f, 0.0f, 1.0f, 1.0f, -hOff)
+                }
+                fsBothEyesPrimed = true
+            } else if (isRightEye) {
+                if (rightEglSurface != EGL14.EGL_NO_SURFACE && rightOutputSurface?.isValid == true) {
+                    renderToSurface(rightEglSurface, 0.0f, 0.0f, 1.0f, 1.0f, -hOff)
+                }
+            } else {
+                if (leftEglSurface != EGL14.EGL_NO_SURFACE && leftOutputSurface?.isValid == true) {
+                    renderToSurface(leftEglSurface, 0.0f, 0.0f, 1.0f, 1.0f, hOff)
+                }
+            }
+            return
+        }
 
         val leftOffsetX: Float
         val leftOffsetY: Float
@@ -538,7 +603,6 @@ class StereoSurfaceRenderer {
         }
 
         // Always clear right surface only if bound; in MONO mode render full frame to leftSurface.
-        val hOff = horizOffset
         if (leftEglSurface != EGL14.EGL_NO_SURFACE && leftOutputSurface?.isValid == true) {
             renderToSurface(leftEglSurface, leftOffsetX, leftOffsetY, scaleX, scaleY, hOff)
         }

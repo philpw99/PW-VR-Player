@@ -1,6 +1,41 @@
 PW VR Player - Changelog
 ========================
 
+v1.6.0 (2027-01-01)
+-------------------
+USB OTG Support (Meta Quest 3, Pico & Android XR):
+- Added dual-path USB OTG external drive support: native OS-mounted removable storage via StorageManager (Pico & Android XR) plus a zero-dependency pure-Kotlin Android USB Host (UsbManager / Bulk-Only SCSI + 4 MB LRU cache) engine for Meta Quest 3 and fallback headsets.
+- Supports MBR, GPT, and superfloppy layouts with read-only exFAT (>4 GB VR movies), FAT32 (full Long File Names), and NTFS (MFT fixups, data runs, INDX B-trees, $ATTRIBUTE_LIST) filesystems, streaming directly into Media3 ExoPlayer with instant seeking, auto-subtitles, HEIC/image viewing, Search, and Sort.
+- Added a "USB" scan button to the Android Local Files toolbar and an automatic left-side Storage column showing Internal storage, mounted USB drives (with filesystem badge & safe Eject), and one-tap USB permission requests.
+
+HEIC & Apple HEIC Spatial Photos (All Platforms):
+- Added .heic / .heif single-image and Apple Spatial Photo (stereoscopic Left+Right HEVC pairs) support across Local Files, SMB, DLNA, and USB OTG on Android (Quest 3 / Pico / Android XR via native ImageDecoder) and Windows (via native Win32 WIC in pw_win_player.dll).
+- Automatically parses ISOBMFF pitm / grpl(ster) / iprp(stri) metadata, decodes both eyes into a stitched SBS image, and switches seamlessly to Flat + SBS 3D viewing.
+
+Frame Sequential 3D Playback (All Platforms):
+- Added Frame Sequential ("Frame Seq") stereo mode on Android (GLES timestamp-parity dual-eye routing in StereoSurfaceRenderer) and Windows (dual-texture Vulkan/RD/CPU routing in WinVideoStage), with filename auto-detection (frameseq, 3d.fs, _fs., etc.) and Swap Eyes support.
+
+File Manager Toolbar — Search, Sort, Modify & Cleaner SMB UI (All Platforms):
+- Added a unified top toolbar across Local Files, SMB, and DLNA: UP, Images (with icon), Search (recursive subfolder search with VR soft keyboard & jump-to-highlight), Sort (Name A-Z/Z-A, Date Newest/Oldest, Size Largest/Smallest), and Modify (checkbox multi-select Copy, Move, and confirmed Delete on Local & SMB).
+- Redesigned the SMB panel into a clean Server List with a "+" button that opens a dedicated Add SMB Server modal dialog (with toggleable VR soft keyboard).
+- Added a header "Hide UI" button with icon left of Close Media, and a slim inset red progress bar under the highlighted last-played video row indicating resume position.
+
+Video Position, Audio Delay & Adjustment Window Improvements (All Platforms):
+- Added a live ON/OFF shader bypass toggle switch at the top of the Video Adjustment window.
+- Added an "Audio Delay" slider (-1000ms to +1000ms, 10ms steps) to the Adjustment window backed by custom Media3 ExoPlayer video-clock offset on Android (works across hardware & FFmpeg audio decoders, ideal for Bluetooth headphones) and libmpv audio-delay on Windows.
+- Added a "Pos Y" vertical elevation slider (-60° to +60°) to the right of Distance on the Player tab for Flat/Curve screens, and a floating "Subtitle Y" degree badge whenever subtitle height is adjusted.
+
+Quest 3 Contextual Safety Boundary Toggle & Left-Hand Pinch Menu Sliders:
+- Enabled Meta's Store-safe XR_META_boundary_visibility extension with a "Boundary: ON / OFF" button next to Passthrough (active only when Passthrough is ON, persisted across sessions).
+- Added a mandatory safety warning confirmation dialog every time the user switches Boundary from ON to OFF ("OK, I understand." required; Cancel/Close keeps Boundary ON).
+- Expanded the Left-Hand Pinch Menu with 3 tactile right-index-finger sliders: Screen Size (Flat videos), Screen Y (always available across Flat, Curve, VR180, VR360, and Alpha-Pack), and Subtitle Y (when subtitles are active).
+
+Windows OpenXR & Desktop Polish:
+- Added a compact center-of-VR Seek Progress HUD (auto-hides after 1 second) when seeking while the main UI is hidden on Windows.
+- Added edge-clamped VR mouse cursor tracking: when the desktop mouse leaves the window, the VR cursor stays visible pinned to the nearest window edge (tinted gold) moving along the edge in sync with the OS mouse; also added visible VR cursors inside the Adjustment window and PIN Pad (with Kiosk unlock edge tracking).
+- Fixed clicking "Hide UI" with the desktop mouse (added 1-second post-hide cooldown before mouse motion wakes the UI) and fixed clicking "Adjustment" to toggle the Adjustment window closed cleanly.
+- Updated Windows shortcuts: Esc (Show/Hide UI), Enter (Maximize/Restore window), F1-F4 (Player / Network / Local Files / Help tabs), Ctrl+Arrows (nudge UI when visible or media when hidden), Home & End (Re-Center video, or Re-Center UI when no media is loaded).
+
 v1.5.5 (2026-12-31)
 -------------------
 Standalone 3D Video Adjustment Window (All Platforms):

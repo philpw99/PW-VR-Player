@@ -38,7 +38,7 @@ class SmbClientManager {
         private const val TAG = "SmbClientManager"
         private const val CHUNK_SIZE = 256 * 1024
         private val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "mov", "m4v", "avi", "ts", "m2ts", "wmv", "flv")
-        private val IMAGE_EXTS = setOf("jpg", "jpeg", "png")
+        private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "heic", "heif")
         private val SUBTITLE_EXTS = setOf("srt", "vtt", "ass", "ssa")
     }
 
@@ -186,6 +186,7 @@ class SmbClientManager {
             if (name == "." || name == "..") continue
             val isDir = EnumWithValue.EnumUtils.isSet(info.fileAttributes, FileAttributes.FILE_ATTRIBUTE_DIRECTORY)
             val childPath = if (relPath.isEmpty()) name else "$relPath\\$name"
+            val mtimeSec = try { info.lastWriteTime?.toEpochMillis()?.div(1000L) ?: 0L } catch (_: Exception) { 0L }
             if (isDir) {
                 dirs.add(
                     JSONObject()
@@ -195,6 +196,7 @@ class SmbClientManager {
                         .put("is_dir", true)
                         .put("is_share", false)
                         .put("size", 0L)
+                        .put("mtime", mtimeSec)
                 )
             } else {
                 val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
@@ -210,6 +212,7 @@ class SmbClientManager {
                             .put("is_share", false)
                             .put("is_image", ext in IMAGE_EXTS)
                             .put("size", info.endOfFile)
+                            .put("mtime", mtimeSec)
                     )
                 }
             }
@@ -650,6 +653,377 @@ class SmbClientManager {
             try { conn?.close() } catch (_: Exception) {}
             try { smbClient?.close() } catch (_: Exception) {}
             try { socket.close() } catch (_: Exception) {}
+        }
+    }
+
+    fun searchDirectory(
+        serverInput: String,
+        username: String,
+        password: String,
+        overrideShare: String,
+        overridePath: String,
+        query: String,
+        includeImages: Boolean,
+        maxResults: Int = 200,
+        maxDepth: Int = 8
+    ): String {
+        val qLower = query.trim().lowercase(Locale.US)
+        val parsed = parseTarget(serverInput)
+        val host = parsed.host
+        val share = if (overrideShare.isNotEmpty()) overrideShare.trim('/', '\\') else parsed.share
+        val relPath = if (overrideShare.isNotEmpty()) {
+            overridePath.replace('/', '\\').trim('\\')
+        } else {
+            if (overridePath.isNotEmpty()) overridePath.replace('/', '\\').trim('\\') else parsed.relPath
+        }
+        if (host.isEmpty() || share.isEmpty()) {
+            return JSONObject()
+                .put("ok", false)
+                .put("source", "smb")
+                .put("query", query)
+                .put("error", "Open an SMB share first before searching.")
+                .put("items", JSONArray())
+                .toString()
+        }
+        if (qLower.isEmpty()) {
+            return JSONObject()
+                .put("ok", true)
+                .put("source", "smb")
+                .put("query", query)
+                .put("items", JSONArray())
+                .put("truncated", false)
+                .toString()
+        }
+
+        val client = SMBClient(smbConfig)
+        return try {
+            client.connect(host).use { conn ->
+                val session = conn.authenticate(buildAuth(username, password))
+                session.use { s ->
+                    val diskShare = s.connectShare(share) as? DiskShare
+                        ?: throw RuntimeException("'$share' is not a file share")
+                    val matches = mutableListOf<JSONObject>()
+                    val truncated = booleanArrayOf(false)
+                    searchShareRec(
+                        diskShare, host, share, relPath, "", qLower,
+                        includeImages, 0, maxDepth, maxResults, matches, truncated
+                    )
+                    matches.sortBy { it.optString("name").lowercase(Locale.US) }
+                    val arr = JSONArray()
+                    matches.forEach { arr.put(it) }
+                    JSONObject()
+                        .put("ok", true)
+                        .put("source", "smb")
+                        .put("host", host)
+                        .put("share", share)
+                        .put("query", query)
+                        .put("items", arr)
+                        .put("truncated", truncated[0])
+                        .toString()
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "SMB search failed for $host/$share/$relPath", e)
+            JSONObject()
+                .put("ok", false)
+                .put("source", "smb")
+                .put("query", query)
+                .put("error", e.message ?: "SMB search failed")
+                .put("items", JSONArray())
+                .toString()
+        } finally {
+            try { client.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun searchShareRec(
+        diskShare: DiskShare,
+        host: String,
+        shareName: String,
+        curRel: String,
+        relFromStart: String,
+        qLower: String,
+        includeImages: Boolean,
+        depth: Int,
+        maxDepth: Int,
+        maxResults: Int,
+        out: MutableList<JSONObject>,
+        truncated: BooleanArray
+    ) {
+        if (out.size >= maxResults) {
+            truncated[0] = true
+            return
+        }
+        val entries = try {
+            if (curRel.isEmpty()) diskShare.list("") else diskShare.list(curRel)
+        } catch (_: Exception) {
+            return
+        }
+        val subDirs = mutableListOf<Pair<String, String>>()
+        for (info in entries) {
+            val name = info.fileName
+            if (name == "." || name == ".." || name.startsWith(".")) continue
+            val isDir = EnumWithValue.EnumUtils.isSet(info.fileAttributes, FileAttributes.FILE_ATTRIBUTE_DIRECTORY)
+            val childPath = if (curRel.isEmpty()) name else "$curRel\\$name"
+            if (isDir) {
+                if (depth < maxDepth) {
+                    val subDisp = if (relFromStart.isEmpty()) name else "$relFromStart/$name"
+                    subDirs.add(childPath to subDisp)
+                }
+            } else {
+                val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+                val isImg = ext in IMAGE_EXTS
+                val isVid = ext in VIDEO_EXTS
+                if ((isVid || (includeImages && isImg)) && name.lowercase(Locale.US).contains(qLower)) {
+                    out.add(
+                        JSONObject()
+                            .put("name", name)
+                            .put("host", host)
+                            .put("share", shareName)
+                            .put("path", childPath.replace('\\', '/'))
+                            .put("parent_rel", curRel.replace('\\', '/'))
+                            .put("rel_folder", relFromStart)
+                            .put("is_image", isImg)
+                            .put("size", info.endOfFile)
+                    )
+                    if (out.size >= maxResults) {
+                        truncated[0] = true
+                        return
+                    }
+                }
+            }
+        }
+        for ((subPath, subDisp) in subDirs) {
+            if (out.size >= maxResults) {
+                truncated[0] = true
+                break
+            }
+            searchShareRec(
+                diskShare, host, shareName, subPath, subDisp, qLower,
+                includeImages, depth + 1, maxDepth, maxResults, out, truncated
+            )
+        }
+    }
+
+    private fun smbExists(share: DiskShare, path: String): Boolean {
+        return try {
+            share.fileExists(path) || share.folderExists(path)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun uniqueSmbDestPath(share: DiskShare, destDir: String, baseName: String, isDir: Boolean): String {
+        val base = if (destDir.isEmpty()) baseName else "$destDir\\$baseName"
+        if (!smbExists(share, base)) return base
+        val dot = if (isDir) -1 else baseName.lastIndexOf('.')
+        val stem = if (dot > 0) baseName.substring(0, dot) else baseName
+        val ext = if (dot > 0) baseName.substring(dot) else ""
+        for (i in 1..999) {
+            val altName = "$stem ($i)$ext"
+            val cand = if (destDir.isEmpty()) altName else "$destDir\\$altName"
+            if (!smbExists(share, cand)) return cand
+        }
+        return base
+    }
+
+    private fun smbCopyFile(srcShare: DiskShare, srcPath: String, dstShare: DiskShare, dstPath: String) {
+        srcShare.openFile(
+            srcPath,
+            EnumSet.of(AccessMask.GENERIC_READ),
+            null,
+            SMB2ShareAccess.ALL,
+            SMB2CreateDisposition.FILE_OPEN,
+            null
+        ).use { fin ->
+            dstShare.openFile(
+                dstPath,
+                EnumSet.of(AccessMask.GENERIC_WRITE, AccessMask.GENERIC_READ),
+                EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+                SMB2ShareAccess.ALL,
+                SMB2CreateDisposition.FILE_OVERWRITE_IF,
+                null
+            ).use { fout ->
+                val buf = ByteArray(CHUNK_SIZE)
+                var offset = 0L
+                val total = fin.fileInformation.standardInformation.endOfFile
+                while (offset < total) {
+                    val toRead = (total - offset).coerceAtMost(CHUNK_SIZE.toLong()).toInt()
+                    val n = fin.read(buf, offset, 0, toRead)
+                    if (n <= 0) break
+                    fout.write(buf, offset, 0, n)
+                    offset += n.toLong()
+                }
+            }
+        }
+    }
+
+    private fun smbCopyRecursive(srcShare: DiskShare, srcPath: String, dstShare: DiskShare, dstPath: String) {
+        val srcIsDir = srcShare.folderExists(srcPath)
+        if (srcIsDir) {
+            if (!dstShare.folderExists(dstPath)) {
+                dstShare.mkdir(dstPath)
+            }
+            for (info in srcShare.list(srcPath)) {
+                val name = info.fileName
+                if (name == "." || name == "..") continue
+                val childSrc = if (srcPath.isEmpty()) name else "$srcPath\\$name"
+                val childDst = if (dstPath.isEmpty()) name else "$dstPath\\$name"
+                smbCopyRecursive(srcShare, childSrc, dstShare, childDst)
+            }
+        } else {
+            smbCopyFile(srcShare, srcPath, dstShare, dstPath)
+        }
+    }
+
+    private fun smbDeleteEntry(share: DiskShare, path: String, isDir: Boolean) {
+        if (isDir || share.folderExists(path)) {
+            share.rmdir(path, true)
+        } else {
+            share.rm(path)
+        }
+    }
+
+    fun runFileOp(
+        op: String,
+        serverInput: String,
+        username: String,
+        password: String,
+        itemsJson: String,
+        destShareName: String,
+        destRelPath: String
+    ): String {
+        val action = op.trim().lowercase(Locale.US)
+        val parsed = parseTarget(serverInput)
+        val host = parsed.host
+        if (host.isEmpty()) {
+            return JSONObject().put("ok", false).put("op", action).put("source", "smb")
+                .put("count", 0).put("error", "Invalid SMB host").toString()
+        }
+        val items = try { JSONArray(itemsJson) } catch (_: Exception) { JSONArray() }
+        val cleanDestShare = destShareName.trim('/', '\\')
+        val cleanDestRel = destRelPath.replace('/', '\\').trim('\\')
+
+        val client = SMBClient(smbConfig)
+        return try {
+            client.connect(host).use { conn ->
+                val session = conn.authenticate(buildAuth(username, password))
+                session.use { s ->
+                    val openShares = HashMap<String, DiskShare>()
+                    fun getShare(name: String): DiskShare {
+                        return openShares.getOrPut(name) {
+                            (s.connectShare(name) as? DiskShare)
+                                ?: throw RuntimeException("'$name' is not a file share")
+                        }
+                    }
+
+                    var succeeded = 0
+                    val failed = mutableListOf<String>()
+                    try {
+                        for (i in 0 until items.length()) {
+                            val obj = items.optJSONObject(i) ?: continue
+                            val shName = obj.optString("share", cleanDestShare).trim('/', '\\')
+                            val rel = obj.optString("path", "").replace('/', '\\').trim('\\')
+                            val nm = obj.optString("name", rel.substringAfterLast('\\'))
+                            val isDir = obj.optBoolean("is_dir", false)
+                            if (shName.isEmpty() || rel.isEmpty()) continue
+                            try {
+                                val srcShare = getShare(shName)
+                                when (action) {
+                                    "delete" -> {
+                                        smbDeleteEntry(srcShare, rel, isDir)
+                                        succeeded++
+                                    }
+                                    "copy" -> {
+                                        if (cleanDestShare.isEmpty()) throw RuntimeException("No destination share")
+                                        val dstShare = getShare(cleanDestShare)
+                                        val dstPath = uniqueSmbDestPath(dstShare, cleanDestRel, nm, isDir)
+                                        val sameShare = shName.equals(cleanDestShare, ignoreCase = true)
+                                        if (sameShare && (dstPath.equals(rel, true) || dstPath.lowercase(Locale.US).startsWith(rel.lowercase(Locale.US) + "\\"))) {
+                                            throw RuntimeException("Cannot copy folder into itself")
+                                        }
+                                        smbCopyRecursive(srcShare, rel, dstShare, dstPath)
+                                        succeeded++
+                                    }
+                                    "move" -> {
+                                        if (cleanDestShare.isEmpty()) throw RuntimeException("No destination share")
+                                        val dstShare = getShare(cleanDestShare)
+                                        val sameShare = shName.equals(cleanDestShare, ignoreCase = true)
+                                        val exactTarget = if (cleanDestRel.isEmpty()) nm else "$cleanDestRel\\$nm"
+                                        if (sameShare && exactTarget.equals(rel, ignoreCase = true)) {
+                                            succeeded++
+                                        } else {
+                                            val dstPath = uniqueSmbDestPath(dstShare, cleanDestRel, nm, isDir)
+                                            if (sameShare && (dstPath.equals(rel, true) || dstPath.lowercase(Locale.US).startsWith(rel.lowercase(Locale.US) + "\\"))) {
+                                                throw RuntimeException("Cannot move folder into itself")
+                                            }
+                                            var renamed = false
+                                            if (sameShare) {
+                                                try {
+                                                    val entry = if (isDir || srcShare.folderExists(rel)) {
+                                                        srcShare.openDirectory(
+                                                            rel,
+                                                            EnumSet.of(AccessMask.DELETE, AccessMask.GENERIC_WRITE),
+                                                            null,
+                                                            SMB2ShareAccess.ALL,
+                                                            SMB2CreateDisposition.FILE_OPEN,
+                                                            null
+                                                        )
+                                                    } else {
+                                                        srcShare.openFile(
+                                                            rel,
+                                                            EnumSet.of(AccessMask.DELETE, AccessMask.GENERIC_WRITE),
+                                                            null,
+                                                            SMB2ShareAccess.ALL,
+                                                            SMB2CreateDisposition.FILE_OPEN,
+                                                            null
+                                                        )
+                                                    }
+                                                    entry.use { it.rename(dstPath, false) }
+                                                    renamed = true
+                                                } catch (re: Exception) {
+                                                    Log.w(TAG, "SMB rename fallback to copy+delete for $rel -> $dstPath: ${re.message}")
+                                                }
+                                            }
+                                            if (!renamed) {
+                                                smbCopyRecursive(srcShare, rel, dstShare, dstPath)
+                                                smbDeleteEntry(srcShare, rel, isDir)
+                                            }
+                                            succeeded++
+                                        }
+                                    }
+                                }
+                            } catch (ie: Exception) {
+                                Log.e(TAG, "SMB $action failed for $shName/$rel", ie)
+                                failed.add(nm)
+                            }
+                        }
+                    } finally {
+                        openShares.values.forEach { try { it.close() } catch (_: Exception) {} }
+                    }
+
+                    val err = if (failed.isEmpty()) "" else "Failed on ${failed.size} item(s): ${failed.take(3).joinToString(", ")}"
+                    JSONObject()
+                        .put("ok", failed.isEmpty())
+                        .put("op", action)
+                        .put("source", "smb")
+                        .put("count", succeeded)
+                        .put("failed", failed.size)
+                        .put("error", err)
+                        .toString()
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "SMB file op $action failed", e)
+            JSONObject()
+                .put("ok", false)
+                .put("op", action)
+                .put("source", "smb")
+                .put("count", 0)
+                .put("error", e.message ?: "SMB operation failed")
+                .toString()
+        } finally {
+            try { client.close() } catch (_: Exception) {}
         }
     }
 

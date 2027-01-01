@@ -12,6 +12,6 @@ $srcCpp = Join-Path $srcDir "pw_win_player.cpp"
     -static-libgcc -static-libstdc++ -static `
     "$srcCpp" `
     -o "$outDll" `
-    -lopengl32 -lgdi32 -luser32 -lpthread
+    -lopengl32 -lgdi32 -luser32 -lole32 -lwindowscodecs -lpthread
 
 Get-Item $outDll | Select-Object Name, Length, LastWriteTime

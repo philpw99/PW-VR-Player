@@ -7,7 +7,7 @@ class_name PlayerController
 enum ProjectionMode { FLAT = 0, VR180 = 1, VR360 = 2 }
 enum FlatSubMode { FLAT = 0, CURVE = 1 }
 enum VR180SubMode { EQUIRECT = 0, FISHEYE = 1 }
-enum StereoMode { MONO = 0, SBS = 1, TB = 2 }
+enum StereoMode { MONO = 0, SBS = 1, TB = 2, FS = 3 }
 enum MediaSource { NONE = 0, LOCAL = 1, SMB = 2, STREAM = 3, DLNA = 4 }
 enum PinPadMode { NONE = 0, SET_AND_ENTER_KIOSK = 1, UNLOCK_KIOSK = 2, SET_NEW_ONLY = 3, CHANGE_VERIFY_OLD = 4, CHANGE_ENTER_NEW = 5, CONFIRM_AND_ENTER_KIOSK = 6, CONFIRM_NEW_ONLY = 7 }
 
@@ -16,13 +16,16 @@ signal codec_info_updated(video_codec: String, audio_codec: String)
 signal video_closed
 signal state_updated(state: String, is_playing: bool)
 signal timeline_updated(pos_ms: int, dur_ms: int, is_playing: bool)
+signal seek_performed(target_ms: int, dur_ms: int, delta_ms: int)
 signal status_message(msg: String)
 signal media_list_received(items: Array)
 signal local_dir_list_received(result: Dictionary)
+signal usb_volumes_changed(volumes: Array)
 signal smb_list_received(result: Dictionary)
 signal smb_sub_list_received(result: Dictionary)
 signal subtitle_status_changed(enabled: bool, loaded_name: String)
 signal subtitle_color_changed(color_key: String)
+signal subtitle_pos_y_changed(angle_deg: float)
 signal embedded_sub_tracks_updated(tracks: Array, active_idx: int)
 signal audio_tracks_updated(tracks: Array, active_idx: int)
 signal webview_url_changed(url: String)
@@ -32,6 +35,7 @@ signal webview_curved_changed(is_curved: bool)
 signal ui_panel_size_changed(new_size: Vector2)
 signal ui_panel_curve_changed(curve_radius: float)
 signal environment_changed(passthrough_enabled: bool)
+signal boundary_changed(boundary_visible: bool, can_toggle: bool)
 signal hand_tracking_changed(enabled: bool)
 signal adjustment_state_changed(is_open: bool)
 signal kiosk_mode_changed(active: bool)
@@ -48,6 +52,8 @@ signal emby_activity(msg: String)
 signal emby_cast_started
 signal dlna_servers_updated(servers: Array, scanning: bool)
 signal dlna_browse_received(result: Dictionary)
+signal file_search_results_received(result: Dictionary)
+signal file_op_completed(result: Dictionary)
 
 @export var xr_origin: XROrigin3D
 @export var xr_camera: XRCamera3D
@@ -106,14 +112,23 @@ var stereo_mode: int = StereoMode.MONO
 var swap_eyes: bool = false
 var passthrough_enabled: bool = true
 var _desired_passthrough: bool = true
+var boundary_visible: bool = true
 var screen_scale: float = 1.0
 var screen_distance: float = 3.2
+const SCREEN_POS_Y_MIN_DEG := -60.0
+const SCREEN_POS_Y_MAX_DEG := 60.0
+const SCREEN_POS_Y_DEFAULT_DEG := 0.0
+var screen_pos_y_deg: float = SCREEN_POS_Y_DEFAULT_DEG
 var alpha_pack_distance: float = 0.8
+var video_adjustments_enabled: bool = true
 var video_brightness: float = 0.0
 var video_hue: float = 0.0
 var video_saturation: float = 1.0
 var video_horiz_offset: float = 0.0
 var video_zoom: float = 1.0
+const AUDIO_DELAY_MIN_MS := -1000
+const AUDIO_DELAY_MAX_MS := 1000
+var audio_delay_ms: int = 0
 var looping_enabled: bool = false
 var playback_speed: float = 1.0
 var current_title: String = "No video loaded"
@@ -150,9 +165,11 @@ const JellyfinClientScript := preload("res://scripts/jellyfin_client.gd")
 const DlnaClientScript := preload("res://scripts/dlna_client.gd")
 const WinVideoStageScript := preload("res://scripts/win_video_stage.gd")
 const WinMediaBridgeScript := preload("res://scripts/win_media_bridge.gd")
+const HeicSpatialParserScript := preload("res://scripts/heic_spatial_parser.gd")
 
 var language: String = "en"
 var show_images: bool = true
+var file_sort_mode: String = "name_asc"
 var hand_tracking_enabled: bool = false
 var kiosk_mode_active: bool = false
 var kiosk_pin: String = ""
@@ -163,6 +180,7 @@ var _pending_new_pin: String = ""
 var _active_media_key: String = ""
 var _last_video_key: String = ""
 var _last_video_pos_ms: int = 0
+var _last_video_dur_ms: int = 0
 var _pending_resume_seek_ms: int = 0
 var _resume_save_timer: float = 0.0
 
@@ -233,6 +251,8 @@ var _image_stage: WinVideoStageScript = null
 var _viewing_image: bool = false
 var _image_req_id: int = 0
 var _image_http: HTTPRequest = null
+var _pending_image_is_spatial: bool = false
+var _pending_image_fmt_override: String = ""
 var _win_last_frame_seq: int = 0
 var _win_last_state: String = "idle"
 var _win_last_playing: bool = false
@@ -245,6 +265,8 @@ var _win_last_stracks_json: String = "[]"
 var _win_last_sub_text: String = ""
 var _win_smb_req_id: int = 0
 var _win_sub_req_id: int = 0
+var _file_search_req_id: int = 0
+var _file_op_req_id: int = 0
 var _win_local_dir_req_id: int = 0
 var _win_local_scan_busy: bool = false
 var _pending_android_local_dir: String = ""
@@ -358,8 +380,10 @@ func _load_view_settings() -> void:
 	flat_sub_mode = clampi(int(cfg.get_value("video", "flat_sub_mode", flat_sub_mode)), FlatSubMode.FLAT, FlatSubMode.CURVE)
 	flat_half_mode = bool(cfg.get_value("video", "flat_half_mode", flat_half_mode))
 	vr180_sub_mode = clampi(int(cfg.get_value("video", "vr180_sub_mode", vr180_sub_mode)), VR180SubMode.EQUIRECT, VR180SubMode.FISHEYE)
+	screen_pos_y_deg = clampf(float(cfg.get_value("video", "screen_pos_y_deg", screen_pos_y_deg)), SCREEN_POS_Y_MIN_DEG, SCREEN_POS_Y_MAX_DEG)
+	audio_delay_ms = clampi(int(cfg.get_value("video", "audio_delay_ms", audio_delay_ms)), AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS)
 	alpha_pack_distance = clampf(float(cfg.get_value("video", "alpha_pack_distance", alpha_pack_distance)), 0.6, 1.5)
-	stereo_mode = clampi(int(cfg.get_value("video", "stereo_mode", stereo_mode)), StereoMode.MONO, StereoMode.TB)
+	stereo_mode = clampi(int(cfg.get_value("video", "stereo_mode", stereo_mode)), StereoMode.MONO, StereoMode.FS)
 	subtitle_size = clampf(float(cfg.get_value("subtitle", "size", subtitle_size)), 0.5, 2.0)
 	subtitle_pos_deg = clampf(float(cfg.get_value("subtitle", "pos_deg", subtitle_pos_deg)), SUBTITLE_MIN_DEG, SUBTITLE_MAX_DEG)
 	var saved_sub_col := str(cfg.get_value("subtitle", "color", "white")).to_lower()
@@ -371,12 +395,16 @@ func _load_view_settings() -> void:
 	_webview_curved = bool(cfg.get_value("webview", "curved", false))
 	language = I18nScript.normalize_lang(str(cfg.get_value("ui", "language", "en")))
 	show_images = bool(cfg.get_value("ui", "show_images", true))
+	var saved_sort := str(cfg.get_value("ui", "file_sort_mode", "name_asc")).strip_edges()
+	file_sort_mode = saved_sort if saved_sort in ["name_asc", "name_desc", "date_desc", "date_asc", "size_desc", "size_asc"] else "name_asc"
 	hand_tracking_enabled = bool(cfg.get_value("ui", "hand_tracking_enabled", false))
+	boundary_visible = bool(cfg.get_value("ui", "boundary_visible", true))
 	ui_vertical_pitch = clampf(float(cfg.get_value("ui", "vertical_pitch", ui_vertical_pitch)), deg_to_rad(-75.0), deg_to_rad(75.0))
 	var saved_pin := str(cfg.get_value("kiosk", "pin", "")).strip_edges()
 	kiosk_pin = saved_pin if _is_valid_pin(saved_pin) else ""
 	_last_video_key = str(cfg.get_value("resume", "media_key", "")).strip_edges()
 	_last_video_pos_ms = maxi(0, int(cfg.get_value("resume", "position_ms", 0)))
+	_last_video_dur_ms = maxi(0, int(cfg.get_value("resume", "duration_ms", 0)))
 
 func _save_view_settings() -> void:
 	var cfg := ConfigFile.new()
@@ -384,6 +412,8 @@ func _save_view_settings() -> void:
 	cfg.set_value("video", "flat_sub_mode", flat_sub_mode)
 	cfg.set_value("video", "flat_half_mode", flat_half_mode)
 	cfg.set_value("video", "vr180_sub_mode", vr180_sub_mode)
+	cfg.set_value("video", "screen_pos_y_deg", screen_pos_y_deg)
+	cfg.set_value("video", "audio_delay_ms", audio_delay_ms)
 	cfg.set_value("video", "alpha_pack_distance", alpha_pack_distance)
 	cfg.set_value("video", "stereo_mode", stereo_mode)
 	cfg.set_value("subtitle", "size", subtitle_size)
@@ -395,11 +425,14 @@ func _save_view_settings() -> void:
 	cfg.set_value("webview", "curved", _webview_curved)
 	cfg.set_value("ui", "language", language)
 	cfg.set_value("ui", "show_images", show_images)
+	cfg.set_value("ui", "file_sort_mode", file_sort_mode)
 	cfg.set_value("ui", "hand_tracking_enabled", hand_tracking_enabled)
+	cfg.set_value("ui", "boundary_visible", boundary_visible)
 	cfg.set_value("ui", "vertical_pitch", ui_vertical_pitch)
 	cfg.set_value("kiosk", "pin", kiosk_pin)
 	cfg.set_value("resume", "media_key", _last_video_key)
 	cfg.set_value("resume", "position_ms", _last_video_pos_ms)
+	cfg.set_value("resume", "duration_ms", _last_video_dur_ms)
 	cfg.save(PLAYER_SETTINGS_PATH)
 
 func _is_valid_pin(code: String) -> bool:
@@ -421,10 +454,15 @@ func get_pin_pad_mode() -> int:
 	return _pin_pad_mode
 
 func get_last_video_resume_info() -> Dictionary:
-	return { "media_key": _last_video_key, "position_ms": _last_video_pos_ms }
+	return { "media_key": _last_video_key, "position_ms": _last_video_pos_ms, "duration_ms": _last_video_dur_ms }
 
 func get_last_played_media_key() -> String:
 	return _last_video_key
+
+func get_last_played_progress() -> float:
+	if _last_video_pos_ms <= 0 or _last_video_dur_ms <= 0:
+		return 0.0
+	return clampf(float(_last_video_pos_ms) / float(_last_video_dur_ms), 0.0, 1.0)
 
 func _prepare_video_resume(media_key: String) -> void:
 	var norm_key := media_key.strip_edges()
@@ -440,6 +478,7 @@ func _prepare_video_resume(media_key: String) -> void:
 		_pending_resume_seek_ms = 0
 		_last_video_key = norm_key
 		_last_video_pos_ms = 0
+		_last_video_dur_ms = 0
 		_save_view_settings()
 	if _last_video_key != prev_key:
 		last_played_changed.emit(_last_video_key)
@@ -456,11 +495,15 @@ func _record_current_video_position(persist: bool = true) -> void:
 	var save_ms := pos_ms
 	if dur_ms > 5000 and pos_ms >= dur_ms - 3000:
 		save_ms = 0
-	var changed := (_last_video_key != _active_media_key) or (absi(_last_video_pos_ms - save_ms) >= 500)
+	var save_dur := dur_ms if dur_ms > 0 else _last_video_dur_ms
+	var changed := (_last_video_key != _active_media_key) or (absi(_last_video_pos_ms - save_ms) >= 500) or (save_dur != _last_video_dur_ms)
 	_last_video_key = _active_media_key
 	_last_video_pos_ms = save_ms
-	if persist and changed:
-		_save_view_settings()
+	_last_video_dur_ms = save_dur
+	if changed:
+		last_played_changed.emit(_last_video_key)
+		if persist:
+			_save_view_settings()
 
 func _try_apply_pending_resume_seek() -> void:
 	if _pending_resume_seek_ms <= 0 or not _has_video_loaded or _viewing_image:
@@ -478,6 +521,15 @@ func set_show_images(enabled: bool) -> void:
 	if show_images == enabled:
 		return
 	show_images = enabled
+	_save_view_settings()
+
+func set_file_sort_mode(mode: String) -> void:
+	var norm := mode.strip_edges()
+	if not (norm in ["name_asc", "name_desc", "date_desc", "date_asc", "size_desc", "size_asc"]):
+		norm = "name_asc"
+	if file_sort_mode == norm:
+		return
+	file_sort_mode = norm
 	_save_view_settings()
 
 func set_hand_tracking_enabled(enabled: bool) -> void:
@@ -622,8 +674,12 @@ func _init_exo_plugin() -> void:
 		_exo_plugin.connect("webview_video_link_clicked", _on_webview_video_link_clicked)
 		_exo_plugin.connect("image_ready", _on_android_image_ready)
 		_exo_plugin.connect("dlna_locations_ready", _on_android_dlna_locations_ready)
+		_exo_plugin.connect("file_search_results_ready", _on_android_file_search_ready)
+		_exo_plugin.connect("file_op_finished", _on_android_file_op_finished)
+		_exo_plugin.connect("usb_volumes_changed", _on_android_usb_volumes_changed)
 		_exo_plugin.connect("permission_result", _on_permission_result)
 		print("PWExoPlayer native Android plugin ready")
+		_apply_audio_delay()
 		if _exo_plugin.hasStoragePermission():
 			_exo_plugin.listLocalDirectory("")
 	else:
@@ -647,6 +703,7 @@ func _init_win_player() -> void:
 				if layer:
 					layer.visible = false
 			print("PWWinPlayer native Windows libmpv backend ready")
+			_apply_audio_delay()
 
 func _get_active_position_ms() -> int:
 	if _exo_plugin != null:
@@ -683,7 +740,7 @@ func _poll_win_player() -> void:
 			var fw: int = int(_win_player.call("get_frame_width"))
 			var fh: int = int(_win_player.call("get_frame_height"))
 			if fw > 0 and fh > 0:
-				_win_stage.update_from_player(_win_player, fw, fh)
+				_win_stage.update_from_player(_win_player, fw, fh, seq)
 
 	var vw: int = int(_win_player.call("get_video_width"))
 	var vh: int = int(_win_player.call("get_video_height"))
@@ -951,16 +1008,17 @@ func _apply_screen_transform() -> void:
 			eff_w *= 2.0
 	var aspect := clampf(eff_w / eff_h, 0.35, 4.0)
 
-	# Flat Quad screen sizing
+	# Flat Quad screen sizing & vertical elevation arc around viewer
+	var pos_y_rad := deg_to_rad(screen_pos_y_deg)
 	var quad_w := 3.6 * screen_scale
 	var quad_h := quad_w / aspect
 	for q in [quad_left, quad_right]:
 		if q:
 			q.quad_size = Vector2(quad_w, quad_h)
-			q.position = Vector3(0.0, 0.25, -screen_distance)
-			q.rotation = Vector3.ZERO
+			q.position = Vector3(0.0, screen_distance * sin(pos_y_rad), -screen_distance * cos(pos_y_rad))
+			q.rotation = Vector3(pos_y_rad, 0.0, 0.0)
 
-	# Curved Cylinder screen sizing
+	# Curved Cylinder screen sizing & vertical elevation arc around viewer
 	var cyl_radius := screen_distance * 1.05
 	var cyl_angle := clampf(deg_to_rad(85.0 * screen_scale), deg_to_rad(30.0), deg_to_rad(150.0))
 	for c in [cyl_left, cyl_right]:
@@ -969,8 +1027,8 @@ func _apply_screen_transform() -> void:
 			c.central_angle = cyl_angle
 			c.aspect_ratio = aspect
 			c.fallback_segments = 32
-			c.position = Vector3(0.0, 0.25, 0.0)
-			c.rotation = Vector3.ZERO
+			c.position = Vector3.ZERO
+			c.rotation = Vector3(pos_y_rad, 0.0, 0.0)
 
 	# Spherical surface centered at viewer (local -Z faces forward)
 	var eq_radius := alpha_pack_distance if is_alpha_pack_active() else 12.0
@@ -979,7 +1037,7 @@ func _apply_screen_transform() -> void:
 			eq.radius = eq_radius
 			eq.fallback_segments = 48
 			eq.position = Vector3.ZERO
-			eq.rotation = Vector3.ZERO
+			eq.rotation = Vector3(pos_y_rad, 0.0, 0.0)
 
 	if _win_stage != null:
 		_win_stage.configure(
@@ -993,7 +1051,8 @@ func _apply_screen_transform() -> void:
 			screen_distance,
 			cyl_radius,
 			cyl_angle,
-			aspect
+			aspect,
+			screen_pos_y_deg
 		)
 	if _image_stage != null:
 		_image_stage.configure(
@@ -1001,13 +1060,14 @@ func _apply_screen_transform() -> void:
 			projection_mode,
 			flat_sub_mode,
 			vr180_sub_mode,
-			stereo_mode,
+			StereoMode.MONO if stereo_mode == StereoMode.FS else stereo_mode,
 			swap_eyes,
 			Vector2(quad_w, quad_h),
 			screen_distance,
 			cyl_radius,
 			cyl_angle,
-			aspect
+			aspect,
+			screen_pos_y_deg
 		)
 	_apply_video_adjustments()
 
@@ -1060,6 +1120,8 @@ func _cancel_active_image_mode() -> void:
 func _begin_image_load_common() -> int:
 	_viewing_image = true
 	_image_req_id += 1
+	_pending_image_is_spatial = false
+	_pending_image_fmt_override = ""
 	if _image_http != null:
 		_image_http.cancel_request()
 	if _win_player != null:
@@ -1071,8 +1133,9 @@ func _begin_image_load_common() -> int:
 
 func _load_image_from_path_async(req_id: int, path: String) -> void:
 	var max_dim := 8192 if OS.get_name() == "Windows" else 4096
+	var wp: Object = _win_player
 	_win_run_bg(func():
-		var res := WinMediaBridgeScript.load_image_from_path(path, max_dim, _win_cancel_flag)
+		var res := WinMediaBridgeScript.load_image_from_path(path, max_dim, _win_cancel_flag, wp)
 		if not bool(_win_cancel_flag[0]):
 			call_deferred("_on_static_image_loaded", req_id, res)
 	)
@@ -1100,20 +1163,36 @@ func _on_remote_image_http_completed(result: int, response_code: int, _headers: 
 	if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
 		_on_static_image_loaded(req_id, {"ok": false, "error": "Image HTTP error (%d)" % response_code})
 		return
+	if _exo_plugin != null and HeicSpatialParserScript.is_heic_bytes(body, ext):
+		var tmp_path := "user://pw_dlna_heic_tmp.heic"
+		var f := FileAccess.open(tmp_path, FileAccess.WRITE)
+		if f != null:
+			f.store_buffer(body)
+			f.close()
+			_exo_plugin.decodeHeicFile(ProjectSettings.globalize_path(tmp_path))
+			return
 	var max_dim := 8192 if OS.get_name() == "Windows" else 4096
+	var wp: Object = _win_player
 	_win_run_bg(func():
-		var res := WinMediaBridgeScript.decode_image_bytes(body, ext, max_dim)
+		var res := WinMediaBridgeScript.decode_image_bytes(body, ext, max_dim, wp)
 		if not bool(_win_cancel_flag[0]):
 			call_deferred("_on_static_image_loaded", req_id, res)
 	)
 
-func _on_android_image_ready(cache_path: String, _ext: String, err_msg: String) -> void:
+func _on_android_image_ready(cache_path: String, ext: String, err_msg: String) -> void:
 	if not _viewing_image or not _has_video_loaded:
 		return
 	var req_id := _image_req_id
 	if not err_msg.is_empty() or cache_path.is_empty():
 		_on_static_image_loaded(req_id, {"ok": false, "error": err_msg if not err_msg.is_empty() else "Image load failed"})
 		return
+	_pending_image_is_spatial = (ext == "heic_spatial")
+	if ext == "heic_spatial":
+		_pending_image_fmt_override = "HEIC Spatial"
+	elif ext == "heic":
+		_pending_image_fmt_override = "HEIC"
+	else:
+		_pending_image_fmt_override = ""
 	_load_image_from_path_async(req_id, cache_path)
 
 func _on_static_image_loaded(req_id: int, res: Dictionary) -> void:
@@ -1129,9 +1208,19 @@ func _on_static_image_loaded(req_id: int, res: Dictionary) -> void:
 	if stage == null or not stage.set_static_image(img):
 		_on_player_error("Failed to create image texture")
 		return
+	var is_spatial := bool(res.get("is_spatial", false)) or _pending_image_is_spatial
+	var fmt_override := _pending_image_fmt_override
+	_pending_image_is_spatial = false
+	_pending_image_fmt_override = ""
+	if is_spatial:
+		projection_mode = ProjectionMode.FLAT
+		flat_sub_mode = FlatSubMode.FLAT
+		stereo_mode = StereoMode.SBS
+		alpha_pack_enabled = false
+		settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
 	video_width = int(res.get("width", img.get_width()))
 	video_height = int(res.get("height", img.get_height()))
-	video_codec = str(res.get("format", "IMG"))
+	video_codec = fmt_override if not fmt_override.is_empty() else str(res.get("format", "IMG"))
 	audio_codec = ""
 	is_playing = false
 	playback_state = "ready"
@@ -1261,7 +1350,22 @@ func _auto_detect_format(title: String) -> void:
 		new_flat_sub = FlatSubMode.CURVE
 
 	if not new_alpha_pack:
-		if "sbs" in lower or "lr" in lower or "side-by-side" in lower or "side_by_side" in lower:
+		if (
+			"frameseq" in lower
+			or "frame_seq" in lower
+			or "frame-seq" in lower
+			or "frame sequential" in lower
+			or "frame-sequential" in lower
+			or "frame_sequential" in lower
+			or "3d.fs" in lower
+			or "3d_fs" in lower
+			or "3d-fs" in lower
+			or "_fs." in lower
+			or "-fs." in lower
+			or ".fs." in lower
+		):
+			new_stereo = StereoMode.FS
+		elif "sbs" in lower or "lr" in lower or "side-by-side" in lower or "side_by_side" in lower:
 			new_stereo = StereoMode.SBS
 		elif "tb" in lower or "ou" in lower or "top-bottom" in lower or "over_under" in lower or "over-under" in lower:
 			new_stereo = StereoMode.TB
@@ -1338,10 +1442,12 @@ func set_flat_half_mode(half_enabled: bool) -> void:
 	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
 
 func set_stereo_mode(mode: int) -> void:
-	stereo_mode = clampi(mode, StereoMode.MONO, StereoMode.TB)
+	stereo_mode = clampi(mode, StereoMode.MONO, StereoMode.FS)
 	_save_view_settings()
 	if _exo_plugin:
 		_exo_plugin.setStereoMode(stereo_mode)
+	if _win_stage != null and stereo_mode == StereoMode.FS:
+		_win_stage.reset_frame_sequential()
 	_apply_projection_visibility()
 	_apply_subtitle_sprite_scale()
 	settings_changed.emit(projection_mode, get_active_sub_mode(), stereo_mode, swap_eyes)
@@ -1410,6 +1516,12 @@ func set_screen_distance(val: float) -> void:
 	_apply_screen_transform()
 	player_controls_synced.emit()
 
+func set_screen_pos_y(deg: float) -> void:
+	screen_pos_y_deg = clampf(deg, SCREEN_POS_Y_MIN_DEG, SCREEN_POS_Y_MAX_DEG)
+	_save_view_settings()
+	_apply_screen_transform()
+	player_controls_synced.emit()
+
 func set_alpha_pack_distance(val: float) -> void:
 	alpha_pack_distance = clampf(val, 0.6, 1.5)
 	_save_view_settings()
@@ -1417,12 +1529,22 @@ func set_alpha_pack_distance(val: float) -> void:
 	player_controls_synced.emit()
 
 func _apply_video_adjustments() -> void:
+	var br := video_brightness if video_adjustments_enabled else 0.0
+	var hu := video_hue if video_adjustments_enabled else 0.0
+	var sa := video_saturation if video_adjustments_enabled else 1.0
+	var ho := video_horiz_offset if video_adjustments_enabled else 0.0
+	var zm := video_zoom if video_adjustments_enabled else 1.0
 	if _exo_plugin:
-		_exo_plugin.setVideoAdjustments(video_brightness, video_hue, video_saturation, video_horiz_offset, video_zoom)
+		_exo_plugin.setVideoAdjustments(br, hu, sa, ho, zm)
 	if _win_stage != null:
-		_win_stage.set_video_adjustments(video_brightness, video_hue, video_saturation, video_horiz_offset, video_zoom)
+		_win_stage.set_video_adjustments(br, hu, sa, ho, zm)
 	if _image_stage != null:
-		_image_stage.set_video_adjustments(video_brightness, video_hue, video_saturation, video_horiz_offset, video_zoom)
+		_image_stage.set_video_adjustments(br, hu, sa, ho, zm)
+
+func set_video_adjustments_enabled(enabled: bool) -> void:
+	video_adjustments_enabled = enabled
+	_apply_video_adjustments()
+	player_controls_synced.emit()
 
 func set_video_brightness(val: float) -> void:
 	video_brightness = clampf(val, -0.5, 0.5)
@@ -1449,13 +1571,28 @@ func set_video_zoom(val: float) -> void:
 	_apply_video_adjustments()
 	player_controls_synced.emit()
 
+func _apply_audio_delay() -> void:
+	if _exo_plugin:
+		_exo_plugin.setAudioDelayMs(audio_delay_ms)
+	if _win_player != null:
+		_win_player.call("set_audio_delay_ms", audio_delay_ms)
+
+func set_audio_delay_ms(delay_ms: int) -> void:
+	audio_delay_ms = clampi(delay_ms, AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS)
+	_save_view_settings()
+	_apply_audio_delay()
+	player_controls_synced.emit()
+
 func reset_video_adjustments() -> void:
 	video_brightness = 0.0
 	video_hue = 0.0
 	video_saturation = 1.0
 	video_horiz_offset = 0.0
 	video_zoom = 1.0
+	audio_delay_ms = 0
+	_save_view_settings()
 	_apply_video_adjustments()
+	_apply_audio_delay()
 	player_controls_synced.emit()
 
 func toggle_play_pause() -> void:
@@ -1467,32 +1604,51 @@ func toggle_play_pause() -> void:
 		_win_player.call("toggle_play_pause")
 
 func seek_relative(delta_ms: int) -> void:
-	if _viewing_image:
+	if _viewing_image or not _has_video_loaded:
 		return
+	var dur := _get_active_duration_ms()
 	var target := 0
 	if _exo_plugin:
 		target = maxi(0, _exo_plugin.getPositionMs() + delta_ms)
+		if dur > 0:
+			target = mini(target, dur)
 		_exo_plugin.seekTo(target)
 	elif _win_player:
 		target = maxi(0, int(_win_player.call("get_position_ms")) + delta_ms)
+		if dur > 0:
+			target = mini(target, dur)
 		_win_player.call("seek_to", target)
-	if _has_video_loaded and not _active_media_key.is_empty():
+	if not _active_media_key.is_empty():
 		_last_video_key = _active_media_key
 		_last_video_pos_ms = target
+		if dur > 0:
+			_last_video_dur_ms = dur
 		_save_view_settings()
+		last_played_changed.emit(_last_video_key)
+	seek_performed.emit(target, dur, delta_ms)
 
 func seek_to_ms(pos_ms: int) -> void:
 	if _viewing_image:
 		return
+	var dur := _get_active_duration_ms()
 	var target := maxi(0, pos_ms)
+	if dur > 0:
+		target = mini(target, dur)
 	if _exo_plugin:
 		_exo_plugin.seekTo(target)
 	elif _win_player:
 		_win_player.call("seek_to", target)
-	if _has_video_loaded and not _active_media_key.is_empty() and _pending_resume_seek_ms == 0:
-		_last_video_key = _active_media_key
-		_last_video_pos_ms = target
-		_save_view_settings()
+		if _win_stage != null and stereo_mode == StereoMode.FS:
+			_win_stage.reset_frame_sequential()
+	if _has_video_loaded and _pending_resume_seek_ms == 0:
+		if not _active_media_key.is_empty():
+			_last_video_key = _active_media_key
+			_last_video_pos_ms = target
+			if dur > 0:
+				_last_video_dur_ms = dur
+			_save_view_settings()
+			last_played_changed.emit(_last_video_key)
+		seek_performed.emit(target, dur, 0)
 
 func set_volume(vol: float) -> void:
 	if _exo_plugin:
@@ -1521,8 +1677,39 @@ func get_local_drives() -> Array:
 		return WinMediaBridgeScript.list_drives()
 	return []
 
+func get_android_storage_volumes() -> Array:
+	if _exo_plugin == null:
+		return []
+	var json_str := str(_exo_plugin.getStorageVolumesJson())
+	var parsed = JSON.parse_string(json_str)
+	if parsed is Array:
+		return parsed
+	return []
+
+func refresh_usb_devices() -> void:
+	if _exo_plugin != null:
+		status_message.emit(_tr("usb_scanning"))
+		_exo_plugin.refreshUsbDevices()
+
+func request_usb_permission(device_id: int) -> void:
+	if _exo_plugin != null:
+		_exo_plugin.requestUsbPermission(device_id)
+
+func eject_usb_volume(vol_id: String) -> void:
+	if _exo_plugin != null:
+		_exo_plugin.ejectUsbVolume(vol_id)
+		status_message.emit(_tr("usb_ejected"))
+
+func _on_android_usb_volumes_changed(json_str: String) -> void:
+	var parsed = JSON.parse_string(json_str)
+	if parsed is Array:
+		usb_volumes_changed.emit(parsed)
+
 func list_local_dir(dir_path: String) -> void:
 	if _exo_plugin != null:
+		if dir_path.begins_with("usb://"):
+			_exo_plugin.listLocalDirectory(dir_path)
+			return
 		if not _exo_plugin.hasStoragePermission():
 			_pending_android_local_dir = dir_path
 			_has_pending_android_local_dir = true
@@ -1589,6 +1776,24 @@ func toggle_passthrough() -> void:
 	_desired_passthrough = not passthrough_enabled
 	_apply_environment(_desired_passthrough)
 
+func toggle_boundary() -> void:
+	if not passthrough_enabled:
+		return
+	set_boundary_visible(not boundary_visible)
+
+func set_boundary_visible(vis: bool) -> void:
+	boundary_visible = vis
+	_save_view_settings()
+	_apply_boundary_visibility()
+
+func _apply_boundary_visibility() -> void:
+	var effective_visible := true if not passthrough_enabled else boundary_visible
+	if Engine.has_singleton("OpenXRMetaBoundaryVisibilityExtension"):
+		var bv = Engine.get_singleton("OpenXRMetaBoundaryVisibilityExtension")
+		if bv != null and bool(bv.call("is_boundary_visibility_supported")):
+			bv.call("set_boundary_visible", effective_visible)
+	boundary_changed.emit(effective_visible, passthrough_enabled)
+
 func get_battery_percent() -> int:
 	if _exo_plugin:
 		return int(_exo_plugin.getBatteryPercent())
@@ -1636,6 +1841,7 @@ func _apply_environment(enable_passthrough: bool) -> void:
 	if eq_right:
 		eq_right.enable_hole_punch = eq_hole_punch
 	environment_changed.emit(passthrough_enabled)
+	_apply_boundary_visibility()
 
 func set_folder_playlist(entries: Array[Dictionary], current_index: int) -> void:
 	_folder_playlist = entries.duplicate()
@@ -1734,10 +1940,6 @@ func notify_user_button_or_pinch() -> void:
 
 func hide_ui() -> void:
 	_cancel_ui_auto_hide()
-	if OS.get_name() == "Windows" and (not _has_video_loaded) and (not kiosk_mode_active):
-		if ui_anchor:
-			ui_anchor.visible = true
-		return
 	if ui_anchor:
 		ui_anchor.visible = false
 		if _webview_open and _exo_plugin:
@@ -1764,9 +1966,6 @@ func toggle_ui() -> void:
 		else:
 			open_pin_pad(PinPadMode.UNLOCK_KIOSK)
 		return
-	if OS.get_name() == "Windows" and not _has_video_loaded:
-		show_ui()
-		return
 	if ui_anchor:
 		var will_show := not ui_anchor.visible
 		ui_anchor.visible = will_show
@@ -1785,6 +1984,45 @@ func _apply_ui_position_at_pitch(yaw: float) -> void:
 	var arc_dir := flat_fwd * cos(ui_vertical_pitch) + Vector3.UP * sin(ui_vertical_pitch)
 	ui_anchor.global_position = head_pos + arc_dir * dist
 	ui_anchor.look_at(head_pos, Vector3.UP, true)
+
+func nudge_horizontal_position(delta_deg: float) -> void:
+	# delta_deg < 0 = move Left (+yaw), delta_deg > 0 = move Right (-yaw).
+	if ui_anchor != null and ui_anchor.visible:
+		if xr_camera == null:
+			return
+		var head_pos := xr_camera.global_position
+		var rel := ui_anchor.global_position - head_pos
+		var horiz := Vector3(rel.x, 0.0, rel.z)
+		var cur_yaw := atan2(-horiz.x, -horiz.z) if horiz.length_squared() > 0.0001 else 0.0
+		var new_yaw := cur_yaw - deg_to_rad(delta_deg)
+		_apply_ui_position_at_pitch(new_yaw)
+		if adjustment_anchor and adjustment_anchor.visible:
+			_apply_adjustment_position_at_pitch(new_yaw)
+		if pin_pad_anchor and pin_pad_anchor.visible:
+			_apply_pin_pad_position_at_pitch(new_yaw)
+	elif _has_video_loaded and video_stage != null:
+		var rot := video_stage.global_rotation
+		rot.y -= deg_to_rad(delta_deg)
+		video_stage.global_rotation = rot
+
+func nudge_vertical_position(delta_deg: float) -> void:
+	# delta_deg > 0 = move Up (+pitch), delta_deg < 0 = move Down (-pitch).
+	if ui_anchor != null and ui_anchor.visible:
+		if xr_camera == null:
+			return
+		var head_pos := xr_camera.global_position
+		var rel := ui_anchor.global_position - head_pos
+		var horiz := Vector3(rel.x, 0.0, rel.z)
+		var cur_yaw := atan2(-horiz.x, -horiz.z) if horiz.length_squared() > 0.0001 else 0.0
+		ui_vertical_pitch = clampf(ui_vertical_pitch + deg_to_rad(delta_deg), deg_to_rad(-75.0), deg_to_rad(75.0))
+		_save_view_settings()
+		_apply_ui_position_at_pitch(cur_yaw)
+		if adjustment_anchor and adjustment_anchor.visible:
+			_apply_adjustment_position_at_pitch(cur_yaw)
+		if pin_pad_anchor and pin_pad_anchor.visible:
+			_apply_pin_pad_position_at_pitch(cur_yaw)
+	elif _has_video_loaded:
+		set_screen_pos_y(screen_pos_y_deg + delta_deg)
 
 func _place_ui_in_front_of_head() -> void:
 	if xr_camera == null or ui_anchor == null:
@@ -2098,6 +2336,9 @@ func _init_dlna() -> void:
 		else:
 			status_message.emit("DLNA error: " + str(result.get("error", "Browse failed")))
 	)
+	_dlna.search_completed.connect(func(result: Dictionary):
+		file_search_results_received.emit(result)
+	)
 
 func dlna_discover() -> void:
 	if _dlna == null:
@@ -2118,6 +2359,98 @@ func _on_android_dlna_locations_ready(json_str: String) -> void:
 		_dlna.feed_external_locations(parsed, true)
 	else:
 		_dlna.feed_external_locations([], true)
+
+func _on_android_file_search_ready(json_str: String) -> void:
+	var parsed = JSON.parse_string(json_str)
+	if parsed is Dictionary:
+		file_search_results_received.emit(parsed)
+	else:
+		file_search_results_received.emit({"ok": false, "error": "Invalid search response", "items": []})
+
+func _on_android_file_op_finished(json_str: String) -> void:
+	var parsed = JSON.parse_string(json_str)
+	if parsed is Dictionary:
+		file_op_completed.emit(parsed)
+	else:
+		file_op_completed.emit({"ok": false, "error": "Invalid file operation response"})
+
+func _on_win_file_search_done(req_id: int, res: Dictionary) -> void:
+	if req_id != _file_search_req_id:
+		return
+	file_search_results_received.emit(res)
+
+func _on_win_file_op_done(req_id: int, res: Dictionary) -> void:
+	if req_id != _file_op_req_id:
+		return
+	file_op_completed.emit(res)
+
+func search_local_files(dir_path: String, query: String, include_images: bool) -> void:
+	_file_search_req_id += 1
+	var req_id := _file_search_req_id
+	if _exo_plugin != null:
+		_exo_plugin.searchLocalDirectory(dir_path, query, include_images)
+		return
+	if OS.get_name() == "Windows":
+		_win_run_bg(func():
+			var res := WinMediaBridgeScript.search_local_directory(dir_path, query, include_images, _win_cancel_flag)
+			if not bool(_win_cancel_flag[0]):
+				call_deferred("_on_win_file_search_done", req_id, res)
+		)
+		return
+	file_search_results_received.emit({"ok": false, "source": "local", "error": "Search unavailable on this platform.", "items": []})
+
+func search_smb_files(server_input: String, username: String, password: String, share: String, rel_path: String, query: String, include_images: bool) -> void:
+	_file_search_req_id += 1
+	var req_id := _file_search_req_id
+	if _exo_plugin != null:
+		_exo_plugin.smbSearch(server_input, username, password, share, rel_path, query, include_images)
+		return
+	if OS.get_name() == "Windows":
+		_win_run_bg(func():
+			var res := WinMediaBridgeScript.smb_search(server_input, username, password, share, rel_path, query, include_images, _win_cancel_flag)
+			if not bool(_win_cancel_flag[0]):
+				call_deferred("_on_win_file_search_done", req_id, res)
+		)
+		return
+	file_search_results_received.emit({"ok": false, "source": "smb", "error": "SMB search unavailable on this platform.", "items": []})
+
+func search_dlna_files(server: Dictionary, start_object_id: String, start_nav_stack: Array, query: String, include_images: bool) -> void:
+	if _dlna == null:
+		file_search_results_received.emit({"ok": false, "source": "dlna", "error": "DLNA client unavailable.", "items": []})
+		return
+	_dlna.search(server, start_object_id, start_nav_stack, query, include_images)
+
+func run_local_file_op(op: String, items: Array, dest_dir: String = "") -> void:
+	_file_op_req_id += 1
+	var req_id := _file_op_req_id
+	if _exo_plugin != null:
+		_exo_plugin.localFileOp(op, JSON.stringify(items), dest_dir)
+		return
+	if OS.get_name() == "Windows":
+		var items_copy := items.duplicate(true)
+		_win_run_bg(func():
+			var res := WinMediaBridgeScript.run_fs_file_op(op, "local", items_copy, dest_dir, _win_cancel_flag)
+			if not bool(_win_cancel_flag[0]):
+				call_deferred("_on_win_file_op_done", req_id, res)
+		)
+		return
+	file_op_completed.emit({"ok": false, "op": op, "source": "local", "error": "File modification unavailable."})
+
+func run_smb_file_op(op: String, server_input: String, username: String, password: String, items: Array, dest_share: String = "", dest_rel: String = "") -> void:
+	_file_op_req_id += 1
+	var req_id := _file_op_req_id
+	if _exo_plugin != null:
+		_exo_plugin.smbFileOp(op, server_input, username, password, JSON.stringify(items), dest_share, dest_rel)
+		return
+	if OS.get_name() == "Windows":
+		var items_copy := items.duplicate(true)
+		_win_run_bg(func():
+			var res := WinMediaBridgeScript.smb_file_op(op, server_input, username, password, items_copy, dest_share, dest_rel, _win_cancel_flag)
+			if not bool(_win_cancel_flag[0]):
+				call_deferred("_on_win_file_op_done", req_id, res)
+		)
+		return
+	file_op_completed.emit({"ok": false, "op": op, "source": "smb", "error": "SMB file modification unavailable."})
 
 func dlna_browse(server: Dictionary, object_id: String = "0") -> void:
 	if _dlna == null:
@@ -2821,6 +3154,7 @@ func _on_playback_state_changed(state: String) -> void:
 		if (not looping_enabled) and (not _active_media_key.is_empty()) and _active_media_key == _last_video_key:
 			_last_video_pos_ms = 0
 			_save_view_settings()
+			last_played_changed.emit(_last_video_key)
 		status_message.emit(_tr("status_ended"))
 		_stop_jellyfin_session()
 
@@ -3161,6 +3495,14 @@ func _on_embedded_cue_bitmap_changed(b64_png: String) -> void:
 	if _using_embedded_sub:
 		_update_subtitle_display()
 
+func has_active_subtitle() -> bool:
+	if not _has_video_loaded or _viewing_image or not _subtitle_enabled:
+		return false
+	return (not _subtitle_cues.is_empty()) or _using_embedded_sub or (not _subtitle_name.is_empty())
+
+func has_flat_video() -> bool:
+	return _has_video_loaded and (not _viewing_image) and (projection_mode == ProjectionMode.FLAT)
+
 func set_subtitle_enabled(enabled: bool) -> void:
 	_subtitle_enabled = enabled
 	_last_sub_text = ""
@@ -3178,10 +3520,14 @@ func set_subtitle_size(scale_val: float) -> void:
 	player_controls_synced.emit()
 
 func set_subtitle_pos_y(angle_deg: float) -> void:
-	subtitle_pos_deg = clampf(angle_deg, SUBTITLE_MIN_DEG, SUBTITLE_MAX_DEG)
+	var clamped := clampf(angle_deg, SUBTITLE_MIN_DEG, SUBTITLE_MAX_DEG)
+	var changed := absf(clamped - subtitle_pos_deg) > 0.001
+	subtitle_pos_deg = clamped
 	_apply_subtitle_transform()
 	_save_view_settings()
 	player_controls_synced.emit()
+	if changed:
+		subtitle_pos_y_changed.emit(subtitle_pos_deg)
 
 func _apply_subtitle_color() -> void:
 	var col: Color = SUBTITLE_COLORS.get(subtitle_color_key, Color.WHITE)

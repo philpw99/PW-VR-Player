@@ -5,6 +5,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <objbase.h>
+#include <wincodec.h>
 #include <GL/gl.h>
 
 #include <atomic>
@@ -656,6 +658,12 @@ public:
         if (!mpv_) return;
         double pct = std::clamp(vol, 0.0, 1.0) * 100.0;
         g_mpv.set_property(mpv_, "volume", MPV_FORMAT_DOUBLE, &pct);
+    }
+
+    void set_audio_delay_ms(int64_t delay_ms) {
+        if (!mpv_) return;
+        double sec = std::clamp<int64_t>(delay_ms, -1000, 1000) / 1000.0;
+        g_mpv.set_property(mpv_, "audio-delay", MPV_FORMAT_DOUBLE, &sec);
     }
 
     void select_audio_track(int64_t track_id) {
@@ -1776,6 +1784,191 @@ static bool upload_cached_pba_to_rd(WinMpvPlayer *self, GDExtensionConstVariantP
     return (cerr.error == GDEXTENSION_CALL_OK && err_code == 0);
 }
 
+static std::mutex g_wic_err_mtx;
+static std::string g_wic_last_err;
+
+static void set_wic_last_err(const std::string &msg) {
+    std::lock_guard<std::mutex> lk(g_wic_err_mtx);
+    g_wic_last_err = msg;
+}
+
+static std::string get_wic_last_err() {
+    std::lock_guard<std::mutex> lk(g_wic_err_mtx);
+    return g_wic_last_err;
+}
+
+static void gd_ret_pba_from_vec(GDExtensionVariantPtr r, const uint8_t *data, size_t sz) {
+    OpaqueBox pba;
+    g_gd.pba_ctor(pba.data, nullptr);
+    if (data && sz > 0) {
+        OpaqueBox var_pba;
+        g_gd.v_from_pba(var_pba.data, pba.data);
+        if (g_gd.pba_dtor) g_gd.pba_dtor(pba.data);
+
+        OpaqueBox var_len;
+        int64_t len64 = static_cast<int64_t>(sz);
+        g_gd.v_from_int(var_len.data, &len64);
+
+        OpaqueBox sn_resize;
+        make_sn(sn_resize, "resize");
+        OpaqueBox var_ret;
+        GDExtensionConstVariantPtr args[1] = {var_len.data};
+        GDExtensionCallError cerr = {};
+        g_gd.variant_call(var_pba.data, sn_resize.data, args, 1, var_ret.data, &cerr);
+        g_gd.variant_destroy(var_ret.data);
+        g_gd.variant_destroy(var_len.data);
+        free_sn(sn_resize);
+
+        std::memset(pba.data, 0, sizeof(pba.data));
+        g_gd.v_to_pba(pba.data, var_pba.data);
+        g_gd.variant_destroy(var_pba.data);
+
+        uint8_t *dst = g_gd.pba_index(pba.data, 0);
+        if (dst) {
+            std::memcpy(dst, data, sz);
+        }
+    }
+    g_gd.v_from_pba(r, pba.data);
+    if (g_gd.pba_dtor) g_gd.pba_dtor(pba.data);
+}
+
+static void gd_decode_wic_image(GDExtensionVariantPtr r, GDExtensionConstVariantPtr bytes_var, int64_t max_dim) {
+    set_wic_last_err("");
+    // Query input PackedByteArray size
+    OpaqueBox sn_size, var_sz;
+    make_sn(sn_size, "size");
+    GDExtensionCallError cerr = {};
+    g_gd.variant_call(const_cast<GDExtensionVariantPtr>(bytes_var), sn_size.data, nullptr, 0, var_sz.data, &cerr);
+    int64_t in_sz = (cerr.error == GDEXTENSION_CALL_OK) ? gd_var_to_int(var_sz.data) : 0;
+    g_gd.variant_destroy(var_sz.data);
+    free_sn(sn_size);
+    if (in_sz <= 0) {
+        set_wic_last_err("Empty image buffer");
+        gd_ret_pba_from_vec(r, nullptr, 0);
+        return;
+    }
+
+    OpaqueBox in_pba;
+    std::memset(in_pba.data, 0, sizeof(in_pba.data));
+    g_gd.v_to_pba(in_pba.data, const_cast<GDExtensionVariantPtr>(bytes_var));
+    uint8_t *in_ptr = g_gd.pba_index(in_pba.data, 0);
+    if (!in_ptr) {
+        if (g_gd.pba_dtor) g_gd.pba_dtor(in_pba.data);
+        set_wic_last_err("Failed to read input bytes");
+        gd_ret_pba_from_vec(r, nullptr, 0);
+        return;
+    }
+
+    HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(in_sz));
+    if (!hmem) {
+        if (g_gd.pba_dtor) g_gd.pba_dtor(in_pba.data);
+        set_wic_last_err("Out of memory allocating WIC stream");
+        gd_ret_pba_from_vec(r, nullptr, 0);
+        return;
+    }
+    void *locked = GlobalLock(hmem);
+    if (locked) {
+        std::memcpy(locked, in_ptr, static_cast<size_t>(in_sz));
+        GlobalUnlock(hmem);
+    }
+    if (g_gd.pba_dtor) g_gd.pba_dtor(in_pba.data);
+
+    HRESULT co_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    bool need_uninit = (co_hr == S_OK || co_hr == S_FALSE);
+
+    IStream *stream = nullptr;
+    IWICImagingFactory *factory = nullptr;
+    IWICBitmapDecoder *decoder = nullptr;
+    IWICBitmapFrameDecode *frame = nullptr;
+    IWICBitmapScaler *scaler = nullptr;
+    IWICFormatConverter *converter = nullptr;
+    std::vector<uint8_t> out_buf;
+
+    HRESULT hr = CreateStreamOnHGlobal(hmem, TRUE, &stream);
+    if (FAILED(hr)) {
+        GlobalFree(hmem);
+        set_wic_last_err("Failed to create WIC memory stream");
+    } else {
+        hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_IWICImagingFactory, reinterpret_cast<void **>(&factory));
+        if (SUCCEEDED(hr) && factory) {
+            hr = factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
+            if (FAILED(hr)) {
+                if (hr == static_cast<HRESULT>(0x88982F50)) {
+                    set_wic_last_err("HEIC codec not found on Windows. Install 'HEIF Image Extensions' from Microsoft Store.");
+                } else {
+                    char msg[128];
+                    std::snprintf(msg, sizeof(msg), "WIC cannot decode image (hr=0x%08lX)", static_cast<unsigned long>(hr));
+                    set_wic_last_err(msg);
+                }
+            }
+        } else {
+            set_wic_last_err("Failed to initialize Windows Imaging Component (WIC)");
+        }
+    }
+
+    if (SUCCEEDED(hr) && decoder) {
+        hr = decoder->GetFrame(0, &frame);
+        if (FAILED(hr)) set_wic_last_err("WIC GetFrame(0) failed");
+    }
+
+    UINT w = 0, h = 0;
+    if (SUCCEEDED(hr) && frame) {
+        hr = frame->GetSize(&w, &h);
+        if (FAILED(hr) || w == 0 || h == 0) {
+            hr = E_FAIL;
+            set_wic_last_err("Invalid decoded image dimensions");
+        }
+    }
+
+    IWICBitmapSource *src = frame;
+    UINT tw = w, th = h;
+    if (SUCCEEDED(hr) && max_dim > 0 && static_cast<int64_t>(std::max(w, h)) > max_dim) {
+        double sc = static_cast<double>(max_dim) / static_cast<double>(std::max(w, h));
+        tw = std::max<UINT>(2, static_cast<UINT>(std::llround(w * sc)));
+        th = std::max<UINT>(2, static_cast<UINT>(std::llround(h * sc)));
+        hr = factory->CreateBitmapScaler(&scaler);
+        if (SUCCEEDED(hr) && scaler) {
+            hr = scaler->Initialize(frame, tw, th, WICBitmapInterpolationModeFant);
+            if (SUCCEEDED(hr)) {
+                src = scaler;
+            }
+        }
+    }
+
+    if (SUCCEEDED(hr) && src) {
+        hr = factory->CreateFormatConverter(&converter);
+        if (SUCCEEDED(hr) && converter) {
+            hr = converter->Initialize(src, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
+        }
+        if (FAILED(hr)) set_wic_last_err("WIC RGBA format conversion failed");
+    }
+
+    if (SUCCEEDED(hr) && converter) {
+        size_t stride = static_cast<size_t>(tw) * 4;
+        size_t pix_bytes = stride * static_cast<size_t>(th);
+        out_buf.resize(8 + pix_bytes);
+        uint32_t w32 = static_cast<uint32_t>(tw);
+        uint32_t h32 = static_cast<uint32_t>(th);
+        std::memcpy(out_buf.data(), &w32, 4);
+        std::memcpy(out_buf.data() + 4, &h32, 4);
+        hr = converter->CopyPixels(nullptr, static_cast<UINT>(stride), static_cast<UINT>(pix_bytes), out_buf.data() + 8);
+        if (FAILED(hr)) {
+            out_buf.clear();
+            set_wic_last_err("WIC CopyPixels failed");
+        }
+    }
+
+    if (converter) converter->Release();
+    if (scaler) scaler->Release();
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    if (factory) factory->Release();
+    if (stream) stream->Release();
+    if (need_uninit) CoUninitialize();
+
+    gd_ret_pba_from_vec(r, out_buf.empty() ? nullptr : out_buf.data(), out_buf.size());
+}
+
 static void gd_ret_front_pba(GDExtensionVariantPtr r, WinMpvPlayer *self) {
     if (fill_cached_pba(self)) {
         g_gd.v_from_pba(r, self->cached_pba_);
@@ -1822,6 +2015,7 @@ enum MethodId : intptr_t {
     M_SET_SPEED,
     M_SET_LOOPING,
     M_SET_VOLUME,
+    M_SET_AUDIO_DELAY_MS,
     M_SELECT_AUDIO_TRACK,
     M_SELECT_SUB_TRACK,
     M_SET_BITMAP_SUB_VISIBLE,
@@ -1850,6 +2044,8 @@ enum MethodId : intptr_t {
     M_GET_ZC_VK_IMAGE,
     M_GET_ZC_ACTIVE_SLOT,
     M_ACK_ZC_GENERATION,
+    M_DECODE_WIC_IMAGE,
+    M_GET_WIC_LAST_ERROR,
     M_SHUTDOWN,
 };
 
@@ -1884,6 +2080,9 @@ static void pw_method_call(
             break;
         case M_SET_VOLUME:
             if (p_arg_count >= 1) self->set_volume(gd_var_to_float(p_args[0]));
+            break;
+        case M_SET_AUDIO_DELAY_MS:
+            if (p_arg_count >= 1) self->set_audio_delay_ms(gd_var_to_int(p_args[0]));
             break;
         case M_SELECT_AUDIO_TRACK:
             if (p_arg_count >= 1) self->select_audio_track(gd_var_to_int(p_args[0]));
@@ -1936,6 +2135,17 @@ static void pw_method_call(
             break;
         case M_ACK_ZC_GENERATION:
             if (p_arg_count >= 1) self->ack_zc_generation(gd_var_to_int(p_args[0]));
+            break;
+        case M_DECODE_WIC_IMAGE:
+            if (p_arg_count >= 1) {
+                int64_t md = (p_arg_count >= 2) ? gd_var_to_int(p_args[1]) : 4096;
+                gd_decode_wic_image(r_return, p_args[0], md);
+            } else {
+                gd_ret_pba_from_vec(r_return, nullptr, 0);
+            }
+            break;
+        case M_GET_WIC_LAST_ERROR:
+            gd_ret_string(r_return, get_wic_last_err());
             break;
         case M_SHUTDOWN: self->shutdown(); break;
     }
@@ -2020,6 +2230,7 @@ static void pw_initialize_level(void * /*userdata*/, GDExtensionInitializationLe
     bind_method(class_sn, "set_speed", M_SET_SPEED, GDEXTENSION_VARIANT_TYPE_NIL, {{"speed", GDEXTENSION_VARIANT_TYPE_FLOAT}});
     bind_method(class_sn, "set_looping", M_SET_LOOPING, GDEXTENSION_VARIANT_TYPE_NIL, {{"loop", GDEXTENSION_VARIANT_TYPE_BOOL}});
     bind_method(class_sn, "set_volume", M_SET_VOLUME, GDEXTENSION_VARIANT_TYPE_NIL, {{"vol", GDEXTENSION_VARIANT_TYPE_FLOAT}});
+    bind_method(class_sn, "set_audio_delay_ms", M_SET_AUDIO_DELAY_MS, GDEXTENSION_VARIANT_TYPE_NIL, {{"delay_ms", GDEXTENSION_VARIANT_TYPE_INT}});
     bind_method(class_sn, "select_audio_track", M_SELECT_AUDIO_TRACK, GDEXTENSION_VARIANT_TYPE_NIL, {{"track_id", GDEXTENSION_VARIANT_TYPE_INT}});
     bind_method(class_sn, "select_sub_track", M_SELECT_SUB_TRACK, GDEXTENSION_VARIANT_TYPE_NIL, {{"track_id", GDEXTENSION_VARIANT_TYPE_INT}});
     bind_method(class_sn, "set_bitmap_sub_visible", M_SET_BITMAP_SUB_VISIBLE, GDEXTENSION_VARIANT_TYPE_NIL, {{"visible", GDEXTENSION_VARIANT_TYPE_BOOL}});
@@ -2048,6 +2259,8 @@ static void pw_initialize_level(void * /*userdata*/, GDExtensionInitializationLe
     bind_method(class_sn, "get_zc_vk_image", M_GET_ZC_VK_IMAGE, GDEXTENSION_VARIANT_TYPE_INT, {{"slot", GDEXTENSION_VARIANT_TYPE_INT}});
     bind_method(class_sn, "get_zc_active_slot", M_GET_ZC_ACTIVE_SLOT, GDEXTENSION_VARIANT_TYPE_INT);
     bind_method(class_sn, "ack_zc_generation", M_ACK_ZC_GENERATION, GDEXTENSION_VARIANT_TYPE_NIL, {{"gen", GDEXTENSION_VARIANT_TYPE_INT}});
+    bind_method(class_sn, "decode_wic_image", M_DECODE_WIC_IMAGE, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, {{"bytes", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"max_dim", GDEXTENSION_VARIANT_TYPE_INT}});
+    bind_method(class_sn, "get_wic_last_error", M_GET_WIC_LAST_ERROR, GDEXTENSION_VARIANT_TYPE_STRING);
     bind_method(class_sn, "shutdown", M_SHUTDOWN, GDEXTENSION_VARIANT_TYPE_NIL);
 
     free_sn(parent_sn);

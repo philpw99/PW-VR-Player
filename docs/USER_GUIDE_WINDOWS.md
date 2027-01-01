@@ -4,7 +4,7 @@
 
 # PW VR Player — Windows OpenXR (PCVR) User Guide
 
-Welcome to **PW VR Player** (**v1.5.5**) for **Windows OpenXR (PCVR)** — a **superfast, lightweight** VR media player with **no SteamVR required**. Powered by **Godot 4.7 Vulkan**, native **OpenXR**, and a native **libmpv** backend with **NVDEC / D3D11VA** hardware decoding and **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing**, PW VR Player launches in seconds and plays up to **8K 60fps (true 4K per eye)** flat, curved, 3D, VR180, and VR360 videos and `.jpg`/`.png` images smoothly across Windows PCVR headsets.
+Welcome to **PW VR Player** (**v1.6.0**) for **Windows OpenXR (PCVR)** — a **superfast, lightweight** VR media player with **no SteamVR required**. Powered by **Godot 4.7 Vulkan**, native **OpenXR**, and a native **libmpv** backend with **NVDEC / D3D11VA** hardware decoding and **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing**, PW VR Player launches in seconds and plays up to **8K 60fps (true 4K per eye)** flat, curved, 3D (SBS, Top-Bottom, **Frame Sequential**), VR180, and VR360 videos as well as `.jpg`, `.png`, and **`.heic`/`.heif` (including Apple Spatial Photos)** smoothly across Windows PCVR headsets.
 
 > Looking for the standalone headset version? See the **[Meta Quest 3 / Standalone XR User Guide](USER_GUIDE_QUEST3.md)**.
 
@@ -36,7 +36,7 @@ Welcome to **PW VR Player** (**v1.5.5**) for **Windows OpenXR (PCVR)** — a **s
 - **OpenXR Runtime (No SteamVR Required):** Works directly with any native Windows OpenXR runtime — **Pimax Play (Pimax OpenXR)**, **Meta Quest Link / Air Link**, **Virtual Desktop (VDXR)**, or **Windows Mixed Reality** — with **no SteamVR needed** (and is also compatible with **SteamVR** for Valve Index or HTC Vive).
 
 ### Installation & Launch
-1. Download **`PW-VR-Player-v1.5.5-Windows-x64.zip`** from the [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) page.
+1. Download **`PW-VR-Player-v1.6.0-Windows-x64.zip`** from the [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) page.
 2. Extract the portable archive into any folder (no installer required). Keep the bundled files together:
    - `PWPlayer-Windows.exe` *(embedded `.pck` — no separate `.pck` needed)*
    - `pw_win_player.windows.x86_64.dll`
@@ -79,9 +79,10 @@ All controls work identically on **both Left and Right VR controllers**:
 ## 3. Header Bar, Tabs & Footer
 
 ### Header Bar
-- **App Title & Version** *(top-left)*: Enlarged **`PW VR PLAYER v1.5.5`** branding with the current media title below it.
+- **App Title & Version** *(top-left)*: Enlarged **`PW VR PLAYER v1.6.0`** branding with the current media title below it.
+- **Hide UI** *(with icon)*: Immediately hides the main UI panel (with a 1-second cooldown before desktop mouse movement wakes the UI again).
 - **Close Media** *(with icon)*: Stops playback, saves the last video position, clears the stage and subtitles, and restores the main UI. Automatically **greyed out and disabled** when no media is loaded.
-- **Re-Center** *(with icon)*: Moves the video directly in front of your current gaze (including up/down tilt).
+- **Re-Center** *(with icon)*: Moves the video directly in front of your current gaze (including up/down tilt); when no media is loaded, re-centers the main UI panel.
 - **Quit** *(red button)*: Saves your playback position, cleanly shuts down `libmpv`, and exits.
 
 ### Tab Bar & Footer
@@ -103,9 +104,9 @@ All controls work identically on **both Left and Right VR controllers**:
 - **⏮ Previous** / **−10s** / **▶ Play / ⏸ Pause** / **+30s** / **Next ⏭**, **Loop: OFF / ON**, **Speed** (`0.5x–2.0x`), and always-visible **Sound Track** selector (**DTS, DTS-HD, TrueHD, AC-3, E-AC-3, AAC, Opus, FLAC, ALAC, WMA**).
 
 ### Projection, Stereo Mode, Subtitles & Bottom Row
-- **Projection & Stereo:** `Flat` (`Flat` / `Curve`, `Full` 1:1 / `Half` 2:1, `Size`, `Distance`), `VR180` (`EquiRect` / `Fisheye`), `VR360` (`EquiRect`); `Mono`, `SBS`, `Top-Bottom`, and `Swap Eyes`.
-- **Subtitles:** Automatic external `.srt`/`.ass`/`.ssa`/`.vtt` loading plus embedded text & **PGS / VobSub** bitmap subtitles, **Size**, **Pos Y** (`-80°` to `+80°`), and compact 7-color **Color** popup dropdown.
-- **Bottom Row:** **Passthrough: ON / OFF**, **Adjustment**, right-aligned **Kiosk** & **PIN** buttons, and **Language** switcher (**English**, **中文**, **Español**).
+- **Projection & Stereo:** `Flat` (`Flat` / `Curve`, `Full` 1:1 / `Half` 2:1, `Size`, `Distance`, and vertical **`Pos Y`** `-60°` to `+60°`), `VR180` (`EquiRect` / `Fisheye`), `VR360` (`EquiRect`); `Mono`, `SBS`, `Top-Bottom`, **Frame Seq** *(Frame Sequential 3D)*, and `Swap Eyes`. Opening an **Apple HEIC Spatial Photo** (`.heic`/`.heif`) decodes both eyes natively via Win32 WIC and switches automatically to Flat + SBS 3D.
+- **Subtitles:** Automatic external `.srt`/`.ass`/`.ssa`/`.vtt` loading plus embedded text & **PGS / VobSub** bitmap subtitles, **Size**, **Pos Y** (`-80°` to `+80°`, displaying a floating **Subtitle Y** degree badge whenever changed), and compact 7-color **Color** popup dropdown.
+- **Bottom Row:** **Passthrough: ON / OFF**, **Adjustment** *(toggles the Adjustment window open or closed)*, right-aligned **Kiosk** & **PIN** buttons, and **Language** switcher (**English**, **中文**, **Español**).
 
 ---
 
@@ -113,8 +114,10 @@ All controls work identically on **both Left and Right VR controllers**:
 
 ![Video Adjustment Window](screenshots/07_adjustment.png)
 
-Click **Adjustment** to open an **independent right-side 3D window** (also mirrored as a floating right-side overlay on the Windows desktop window for mouse control). Remains open even when the main UI is hidden.
+Click **Adjustment** to open (or close) an **independent right-side 3D window** (also mirrored as a floating right-side overlay on the Windows desktop window with a visible VR cursor inside). Remains open even when the main UI is hidden.
+- **ON / OFF Switch** *(top bar)*: Instantly bypasses or re-enables all visual adjustment shaders on the fly without resetting your sliders.
 - Real-time Vulkan shader controls for **Brightness** (`-50%..+50%`), **Hue** (`-180°..+180°`), **Saturation** (`0%..200%`), **H Offset** (`-10.0%..+10.0%`), and **Zoom** (`50%..200%`).
+- **Audio Delay** (`-1000ms` to `+1000ms`, `10ms` steps, below the divider): Live `libmpv` `audio-delay` sync for Bluetooth headphones or out-of-sync streams (stays active independent of the visual shader switch).
 - Every slider includes **`-`** and **`+`** step buttons plus a circular **Reset** icon on the right edge, alongside **Reset** All and **`✕`** Close in the header.
 
 ---
@@ -134,10 +137,11 @@ Click **Adjustment** to open an **independent right-side 3D window** (also mirro
 ### SMB Panel
 ![Network SMB Panel](screenshots/02_network.png)
 
-- Async non-blocking native Windows UNC browsing (`\\server\share`, fast 2.5 s timeout) with saved **Previous Server List**, **UP** icon button, **Show Images** toggle, cyan **`CC`** subtitle badges, and live highlighting of the **last played video**.
+- Async non-blocking native Windows UNC browsing (`\\server\share`, fast 2.5 s timeout) with a clean **Server List** + **`+`** **Add SMB Server** modal dialog.
+- Unified file toolbar: **UP** icon, iconized **Images** toggle, recursive **Search** (jump-to-highlight), **Sort** (Name, Date, Size ascending/descending), and **Modify** (multi-select Copy, Move, confirmed Delete), plus cyan **`CC`** subtitle badges and highlighted **last played video** with a slim bottom **red resume bar**.
 
 ### DLNA Panel
-- Automatic SSDP MediaServer discovery across local network interfaces, UPnP folder browsing with **UP** navigation and **Show Images** toggle, **`CC`** subtitle badges, and highlighted last-played file.
+- Automatic SSDP MediaServer discovery across local network interfaces, UPnP folder browsing with **UP**, **Images**, recursive **Search**, and **Sort** (`Modify` disabled on read-only DLNA), **`CC`** subtitle badges, and highlighted last-played file with red resume bar.
 
 ### Jellyfin & Emby Panels
 ![Network Jellyfin Panel](screenshots/06_jellyfin.png)
@@ -151,7 +155,7 @@ Click **Adjustment** to open an **independent right-side 3D window** (also mirro
 ![Local Files Tab](screenshots/03_local_files.png)
 
 - **Compact Left Column (`Drives`):** Narrow drive list with crisp hard-disk icons (`C:\`, `D:\`, `E:\`, etc.) and active-drive highlighting.
-- **Right Column (`File / Folder List`):** Current path, **UP** icon button, **Show Images** toggle, folders (`📁`), videos (`🎬`), `.jpg`/`.png` images (`🖼️`), cyan **`CC`** badges on videos with matching subtitles, persistent per-folder scroll memory, and live highlighting of the **last played video**.
+- **Right Column (`File / Folder List`):** Current path, unified toolbar (**UP**, **Images**, recursive **Search**, **Sort**, and multi-select **Modify** Copy/Move/Delete), folders (`📁`), videos (`🎬`), `.jpg`/`.png`/`.heic`/`.heif` images (`🖼️`), cyan **`CC`** badges on videos with matching subtitles, persistent per-folder scroll memory, and highlighted **last played video** with a slim bottom **red resume bar**.
 
 ---
 
@@ -185,25 +189,32 @@ Play direct `http://`, `https://`, `.mp4`, `.mkv`, HLS `.m3u8`, DASH `.mpd`, `/s
 | `curve`, `curved` | Projection: **Flat** → Mode: **Curve** |
 | `sbs`, `lr`, `side-by-side`, `side_by_side` | Stereo Mode: **SBS** |
 | `tb`, `ou`, `top-bottom`, `over_under`, `over-under` | Stereo Mode: **Top-Bottom** |
+| `frameseq`, `frame-seq`, `frame_seq`, `3d.fs`, `_fs.`, `-fs.` | Stereo Mode: **Frame Seq** *(Frame Sequential 3D)* |
 | `mono`, `2d` | Stereo Mode: **Mono** |
+| `.heic` / `.heif` *(Apple Spatial Photo)* | Automatically stitches Left+Right eyes → **Flat + SBS 3D** |
 
 ---
 
 ## 12. Desktop Window, Mouse & Keyboard Controls
 
-- **Live Main UI Desktop Window:** Displays the live UI (`1280×760`) instead of a VR mirror, with desktop mouse priority, moving VR mouse cursor, 5-second mouse-exit UI auto-hide while a video is loaded, and floating desktop overlays for both **Video Adjustment** and the **PIN Keypad**.
+- **Live Main UI Desktop Window & Edge-Clamped VR Mouse Cursor:** Displays the live UI (`1280×760`) instead of a VR mirror, with desktop mouse priority and visible VR mouse cursors inside the main UI, **Adjustment** window, and **PIN Keypad**. When your desktop mouse leaves the window area, the VR cursor stays visible pinned to the nearest window edge (tinted **gold**) and glides along the edge in sync with your OS cursor so you always know which way to move back.
+- **Center-of-VR Seek Progress HUD:** When the main UI is hidden during video playback, seeking (via keyboard arrows or controller thumbstick) pops up a compact progress bar with current/total time in the center of your VR view and fades away automatically 1 second after seeking stops.
+- **Hide UI Cooldown:** Clicking **Hide UI** hides the UI immediately and waits 1 second before desktop mouse movement can wake the UI again.
 
 ### Desktop Keyboard Shortcuts
 
 | Key | Action |
 | :--- | :--- |
 | **`Space`** | Toggle Play / Pause |
-| **`Left`** / **`Right`** | **Backward (`−10s`)** / **Forward (`+30s`)** |
-| **`PgUp`** or **`Ctrl + Left`** | **Previous** video in folder |
-| **`PgDn`** or **`Ctrl + Right`** | **Next** video in folder |
-| **`Up`** / **`Down`** | Adjust **Subtitle Pos Y** (`+1°` / `−1°`) |
-| **`Esc`** | **Close Media** *(or close PIN Keypad when open)* |
-| **`Home`** | **Re-Center** video / view |
+| **`Left`** / **`Right`** | **Backward (`−10s`)** / **Forward (`+30s`)** *(shows center Seek HUD when UI is hidden)* |
+| **`PgUp`** / **`PgDn`** | **Previous** / **Next** video in folder |
+| **`Ctrl + Left`** / **`Ctrl + Right`** | Move **UI horizontally** when UI is visible; adjust **media horizontal position** when UI is hidden & media is loaded |
+| **`Ctrl + Up`** / **`Ctrl + Down`** | Move **UI vertically** when UI is visible; adjust **media vertical position** when UI is hidden & media is loaded |
+| **`Up`** / **`Down`** | Adjust **Subtitle Pos Y** (`+1°` / `−1°`, shows floating **Subtitle Y** badge) |
+| **`Esc`** | **Hide / Show UI Panel** *(or close PIN Keypad when open)* |
+| **`Enter`** | **Maximize / Restore** Windows desktop window |
+| **`F1` / `F2` / `F3` / `F4`** | Switch directly to **Player** / **Network** / **Local Files** / **Help** tab |
+| **`Home`** / **`End`** | **Re-Center** video *(or Re-Center UI when no media is loaded)* |
 | **`R`** | Re-Center View & UI |
 | **`H`** | Hide / Show UI Panel *(opens PIN Keypad in Kiosk Mode)* |
 | **`P`** | Toggle Passthrough / Dark Void |
@@ -214,6 +225,6 @@ Play direct `http://`, `https://`, `.mp4`, `.mkv`, HLS `.m3u8`, DASH `.mpd`, `/s
 ## 13. Troubleshooting
 
 - **Headset not detected / Desktop preview mode:** Make sure your VR headset is awake and your desired OpenXR runtime (Pimax Play, SteamVR, Quest Link, or Virtual Desktop) is active before launching `PWPlayer-Windows.exe`.
-- **Missing `libmpv-2.dll` error:** Ensure all files from `PW-VR-Player-v1.5.5-Windows-x64.zip` were extracted together into the same directory as `PWPlayer-Windows.exe`.
+- **Missing `libmpv-2.dll` error:** Ensure all files from `PW-VR-Player-v1.6.0-Windows-x64.zip` were extracted together into the same directory as `PWPlayer-Windows.exe`.
 - **Verify 8K Zero-Copy Mode:** Check `%APPDATA%\Godot\app_userdata\PW Player\logs\godot.log` for `PWWinPlayer Vulkan-GL GPU zero-copy enabled (up to 8K / 4K per eye)`.
 - **SMB share fails to list shares by IP alone:** Enter the share name directly in the Server field (e.g. `192.168.1.50/Movies`).

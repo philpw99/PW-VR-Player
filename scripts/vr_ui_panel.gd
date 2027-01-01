@@ -34,6 +34,7 @@ var _video_h: int = 0
 var _video_codec: String = ""
 var _audio_codec: String = ""
 var _passthrough_btn: Button
+var _boundary_btn: Button
 var _hand_tracking_btn: Button
 var _adjust_btn: Button
 var _kiosk_btn: Button
@@ -98,9 +99,12 @@ var _flat_full_btn: Button
 var _flat_half_btn: Button
 var _size_label: Label
 var _dist_label: Label
+var _pos_y_label: Label
 var _size_slider: HSlider
 var _dist_slider: HSlider
 var _dist_val_label: Label
+var _pos_y_slider: HSlider
+var _pos_y_val_label: Label
 
 # Network (SMB) tab widgets
 const MAX_SMB_SERVERS := 10
@@ -109,6 +113,9 @@ var _smb_server_input: LineEdit
 var _smb_user_input: LineEdit
 var _smb_pass_input: LineEdit
 var _smb_active_input: LineEdit
+var _smb_add_btn: Button
+var _smb_add_panel: PanelContainer
+var _smb_add_kb_toggle_btn: Button
 var _smb_prev_list: VBoxContainer
 var _smb_prev_scroll: ScrollContainer
 var _smb_file_list: VBoxContainer
@@ -120,6 +127,8 @@ var _smb_kb_title_label: Label
 var _smb_kb_letter_btns: Array[Button] = []
 var _smb_servers: Array = [] # Array of Dictionary { server, user, pass }
 var _smb_cur_server: String = ""
+var _smb_cur_user: String = ""
+var _smb_cur_pass: String = ""
 var _smb_cur_host: String = ""
 var _smb_cur_share: String = ""
 var _smb_cur_path: String = ""
@@ -148,6 +157,11 @@ var _win_drive_list: VBoxContainer
 var _win_local_up_btn: Button
 var _win_local_path_label: Label
 var _win_local_drives: Array = []
+var _android_storage_col: VBoxContainer
+var _android_storage_list: VBoxContainer
+var _android_usb_btn: Button
+var _android_storage_volumes: Array = []
+var _local_dir_read_only: bool = false
 var _win_local_cur_dir: String = ""
 var _win_local_parent_dir: String = ""
 var _win_local_last_dir: String = ""
@@ -257,6 +271,78 @@ var _privacy_popup_mode: String = "" # "privacy" or "changelog"
 var _sub_badge_icon: ImageTexture = null
 var _sub_row_styles: Dictionary = {}
 
+# File List Toolbar — Search, Sort, Modify & Clipboard
+const FILE_SORT_MODES := ["name_asc", "name_desc", "date_desc", "date_asc", "size_desc", "size_asc"]
+var _file_sort_mode: String = "name_asc"
+var _sort_menu_btns: Array[MenuButton] = []
+var _dlna_search_btn: Button
+var _smb_search_btn: Button
+var _smb_modify_btn: Button
+var _local_search_btn: Button
+var _local_modify_btn: Button
+
+var _local_modify_mode: bool = false
+var _local_selected: Dictionary = {}
+var _local_modify_bar: PanelContainer
+var _local_sel_all_btn: Button
+var _local_sel_lbl: Label
+var _local_copy_btn: Button
+var _local_move_btn: Button
+var _local_del_btn: Button
+var _local_clip_bar: PanelContainer
+var _local_clip_lbl: Label
+var _local_paste_btn: Button
+
+var _smb_modify_mode: bool = false
+var _smb_selected: Dictionary = {}
+var _smb_modify_bar: PanelContainer
+var _smb_sel_all_btn: Button
+var _smb_sel_lbl: Label
+var _smb_copy_btn: Button
+var _smb_move_btn: Button
+var _smb_del_btn: Button
+var _smb_clip_bar: PanelContainer
+var _smb_clip_lbl: Label
+var _smb_paste_btn: Button
+
+var _fm_clip_source: String = ""
+var _fm_clip_op: String = ""
+var _fm_clip_items: Array = []
+var _fm_clip_smb_server: String = ""
+var _fm_clip_smb_user: String = ""
+var _fm_clip_smb_pass: String = ""
+var _fm_op_busy: bool = false
+
+var _search_highlight_source: String = ""
+var _search_highlight_key: String = ""
+var _search_scroll_target: Control = null
+var _search_scroll_container: ScrollContainer = null
+var _search_scroll_frames: int = 0
+
+var _search_panel: PanelContainer
+var _search_title_lbl: Label
+var _search_scope_lbl: Label
+var _search_input: LineEdit
+var _search_go_btn: Button
+var _search_status_lbl: Label
+var _search_results_scroll: ScrollContainer
+var _search_results_list: VBoxContainer
+var _search_kb_panel: PanelContainer
+var _search_kb_toggle_btn: Button
+var _search_kb_letter_btns: Array[Button] = []
+var _search_source: String = ""
+var _search_busy: bool = false
+
+var _confirm_del_panel: PanelContainer
+var _confirm_del_title: Label
+var _confirm_del_msg: Label
+var _confirm_del_preview: Label
+var _confirm_del_ok_btn: Button
+var _confirm_del_source: String = ""
+var _confirm_del_items: Array = []
+
+var _boundary_warn_panel: PanelContainer
+
 func _ready() -> void:
 	_is_windows_local_browser = (OS.get_name() == "Windows")
 	_load_url_history()
@@ -306,6 +392,16 @@ func _process(delta: float) -> void:
 		_dlna_scroll_restore_frames -= 1
 		_dlna_file_scroll.scroll_vertical = _dlna_target_scroll
 
+	if _search_scroll_frames > 0 and is_instance_valid(_search_scroll_container) and is_instance_valid(_search_scroll_target):
+		_search_scroll_frames -= 1
+		var target_y := int(_search_scroll_target.position.y) - 90
+		var vbar := _search_scroll_container.get_v_scroll_bar()
+		var max_v := maxi(0, int(ceil(vbar.max_value - vbar.page))) if vbar else 100000
+		_search_scroll_container.scroll_vertical = clampi(target_y, 0, max_v)
+		if _search_scroll_frames == 0:
+			_search_scroll_target = null
+			_search_scroll_container = null
+
 func attach_controller(pc: PlayerController) -> void:
 	controller = pc
 	pc.video_info_updated.connect(_on_video_info_updated)
@@ -315,6 +411,7 @@ func attach_controller(pc: PlayerController) -> void:
 	pc.status_message.connect(_on_status_message)
 	pc.media_list_received.connect(_on_media_list_received)
 	pc.local_dir_list_received.connect(_on_win_local_dir_received)
+	pc.usb_volumes_changed.connect(_on_android_usb_volumes_changed)
 	pc.smb_list_received.connect(_on_smb_list_received)
 	pc.smb_sub_list_received.connect(_on_smb_sub_list_received)
 	pc.subtitle_status_changed.connect(_on_subtitle_status_changed)
@@ -332,7 +429,10 @@ func attach_controller(pc: PlayerController) -> void:
 	pc.emby_cast_started.connect(_on_emby_cast_started)
 	pc.dlna_servers_updated.connect(_on_dlna_servers_updated)
 	pc.dlna_browse_received.connect(_on_dlna_browse_received)
+	pc.file_search_results_received.connect(_on_file_search_results_received)
+	pc.file_op_completed.connect(_on_file_op_completed)
 	pc.environment_changed.connect(_on_environment_changed)
+	pc.boundary_changed.connect(_on_boundary_changed)
 	pc.hand_tracking_changed.connect(_on_hand_tracking_changed)
 	pc.adjustment_state_changed.connect(_on_adjustment_state_changed)
 	pc.last_played_changed.connect(func(_key: String): _refresh_all_last_played_highlights())
@@ -341,12 +441,15 @@ func attach_controller(pc: PlayerController) -> void:
 	pc.language_changed.connect(set_language)
 	_on_settings_changed(pc.projection_mode, pc.get_active_sub_mode(), pc.stereo_mode, pc.swap_eyes)
 	_on_environment_changed(pc.passthrough_enabled)
+	_on_boundary_changed(true if not pc.passthrough_enabled else pc.boundary_visible, pc.passthrough_enabled)
 	_on_hand_tracking_changed(pc.hand_tracking_enabled)
 	_on_adjustment_state_changed(pc.is_adjustment_open())
 	_show_images = pc.show_images
 	for sib in _show_image_btns:
 		if is_instance_valid(sib):
 			sib.set_pressed_no_signal(_show_images)
+	_file_sort_mode = pc.file_sort_mode
+	_refresh_sort_menu_buttons()
 	set_language(pc.language)
 	_sync_player_controls()
 	_on_subtitle_color_changed(pc.subtitle_color_key)
@@ -397,6 +500,9 @@ func _sync_player_controls() -> void:
 		var dist_val := controller.alpha_pack_distance if controller.is_alpha_pack_active() else controller.screen_distance
 		_dist_slider.set_value_no_signal(dist_val)
 		_update_dist_val_label(dist_val)
+	if _pos_y_slider:
+		_pos_y_slider.set_value_no_signal(controller.screen_pos_y_deg)
+	_update_screen_pos_y_label(controller.screen_pos_y_deg)
 	if _sub_size_slider:
 		_sub_size_slider.set_value_no_signal(controller.subtitle_size)
 	if _sub_pos_slider:
@@ -455,6 +561,15 @@ func _build_theme() -> void:
 	th.set_stylebox("focus", "OptionButton", btn_hover)
 	th.set_color("font_color", "OptionButton", Color(0.95, 0.97, 1.0))
 	th.set_color("font_hover_color", "OptionButton", Color(1.0, 1.0, 1.0))
+	th.set_stylebox("normal", "MenuButton", btn_norm)
+	th.set_stylebox("hover", "MenuButton", btn_hover)
+	th.set_stylebox("pressed", "MenuButton", btn_press)
+	th.set_stylebox("focus", "MenuButton", btn_hover)
+	th.set_stylebox("disabled", "MenuButton", btn_disabled)
+	th.set_color("font_color", "MenuButton", Color(0.95, 0.97, 1.0))
+	th.set_color("font_hover_color", "MenuButton", Color(1.0, 1.0, 1.0))
+	th.set_color("font_pressed_color", "MenuButton", Color(1.0, 1.0, 1.0))
+	th.set_color("font_disabled_color", "MenuButton", Color(0.46, 0.51, 0.60, 0.78))
 	th.set_stylebox("panel", "PopupMenu", btn_norm)
 	th.set_stylebox("hover", "PopupMenu", btn_hover)
 	th.set_color("font_color", "PopupMenu", Color(0.95, 0.97, 1.0))
@@ -570,6 +685,13 @@ func _build_ui() -> void:
 	_title_label.clip_text = true
 	title_box.add_child(_title_label)
 
+	var hide_ui_btn := Button.new()
+	_bind_tr(hide_ui_btn, "hide_ui")
+	hide_ui_btn.icon = _make_hide_ui_icon()
+	hide_ui_btn.add_theme_constant_override("h_separation", 8)
+	hide_ui_btn.pressed.connect(func(): if controller: controller.hide_ui())
+	header.add_child(hide_ui_btn)
+
 	_close_video_btn = Button.new()
 	_bind_tr(_close_video_btn, "close_video")
 	_close_video_btn.icon = _make_close_media_icon()
@@ -582,7 +704,13 @@ func _build_ui() -> void:
 	_bind_tr(recenter_btn, "recenter")
 	recenter_btn.icon = _make_recenter_icon()
 	recenter_btn.add_theme_constant_override("h_separation", 8)
-	recenter_btn.pressed.connect(func(): if controller: controller.recenter_video())
+	recenter_btn.pressed.connect(func():
+		if controller:
+			if controller._has_video_loaded:
+				controller.recenter_video()
+			else:
+				controller.center_ui()
+	)
 	header.add_child(recenter_btn)
 
 	var quit_btn := Button.new()
@@ -819,6 +947,8 @@ func _build_ui() -> void:
 	_refresh_battery_label()
 	_refresh_close_video_btn()
 	_build_webview_overlay()
+	_build_file_manager_overlays()
+	_build_smb_add_dialog()
 	_select_tab(0)
 
 func _refresh_battery_label() -> void:
@@ -1045,7 +1175,7 @@ func _build_player_page(parent: Control) -> Control:
 	s_lbl.custom_minimum_size = Vector2(128, 0)
 	stereo_row.add_child(s_lbl)
 
-	var stereo_keys := ["stereo_mono", "stereo_sbs", "stereo_tb"]
+	var stereo_keys := ["stereo_mono", "stereo_sbs", "stereo_tb", "stereo_fs"]
 	for i in range(stereo_keys.size()):
 		var b := Button.new()
 		_bind_tr(b, stereo_keys[i])
@@ -1229,7 +1359,7 @@ func _build_player_page(parent: Control) -> Control:
 	screen_row.add_child(_flat_half_btn)
 
 	var flat_gap := Control.new()
-	flat_gap.custom_minimum_size = Vector2(18, 0)
+	flat_gap.custom_minimum_size = Vector2(10, 0)
 	screen_row.add_child(flat_gap)
 
 	_size_label = Label.new()
@@ -1241,12 +1371,13 @@ func _build_player_page(parent: Control) -> Control:
 	_size_slider.max_value = 2.0
 	_size_slider.step = 0.05
 	_size_slider.value = 1.0
-	_size_slider.custom_minimum_size = Vector2(180, 36)
+	_size_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_size_slider.custom_minimum_size = Vector2(100, 36)
 	_size_slider.value_changed.connect(func(v: float): if controller: controller.set_screen_scale(v))
 	screen_row.add_child(_size_slider)
 
 	var dist_gap := Control.new()
-	dist_gap.custom_minimum_size = Vector2(18, 0)
+	dist_gap.custom_minimum_size = Vector2(10, 0)
 	screen_row.add_child(dist_gap)
 
 	_dist_label = Label.new()
@@ -1258,7 +1389,8 @@ func _build_player_page(parent: Control) -> Control:
 	_dist_slider.max_value = 7.5
 	_dist_slider.step = 0.1
 	_dist_slider.value = 3.2
-	_dist_slider.custom_minimum_size = Vector2(180, 36)
+	_dist_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dist_slider.custom_minimum_size = Vector2(100, 36)
 	_dist_slider.value_changed.connect(func(v: float):
 		_update_dist_val_label(v)
 		if controller:
@@ -1270,20 +1402,46 @@ func _build_player_page(parent: Control) -> Control:
 	screen_row.add_child(_dist_slider)
 
 	_dist_val_label = Label.new()
-	_dist_val_label.custom_minimum_size = Vector2(64, 0)
+	_dist_val_label.custom_minimum_size = Vector2(54, 0)
 	_dist_val_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_dist_val_label.add_theme_font_size_override("font_size", 17)
 	_dist_val_label.add_theme_color_override("font_color", Color(0.75, 0.85, 0.96))
 	_update_dist_val_label(3.2)
 	screen_row.add_child(_dist_val_label)
 
-	var screen_spacer := Control.new()
-	screen_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	screen_row.add_child(screen_spacer)
+	var pos_y_gap := Control.new()
+	pos_y_gap.custom_minimum_size = Vector2(10, 0)
+	screen_row.add_child(pos_y_gap)
+
+	_pos_y_label = Label.new()
+	_bind_tr(_pos_y_label, "pos_y")
+	screen_row.add_child(_pos_y_label)
+
+	_pos_y_slider = HSlider.new()
+	_pos_y_slider.min_value = PlayerController.SCREEN_POS_Y_MIN_DEG
+	_pos_y_slider.max_value = PlayerController.SCREEN_POS_Y_MAX_DEG
+	_pos_y_slider.step = 1.0
+	_pos_y_slider.value = PlayerController.SCREEN_POS_Y_DEFAULT_DEG
+	_pos_y_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_pos_y_slider.custom_minimum_size = Vector2(100, 36)
+	_pos_y_slider.value_changed.connect(func(v: float):
+		_update_screen_pos_y_label(v)
+		if controller:
+			controller.set_screen_pos_y(v)
+	)
+	screen_row.add_child(_pos_y_slider)
+
+	_pos_y_val_label = Label.new()
+	_pos_y_val_label.custom_minimum_size = Vector2(46, 0)
+	_pos_y_val_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_pos_y_val_label.add_theme_font_size_override("font_size", 17)
+	_pos_y_val_label.add_theme_color_override("font_color", Color(0.75, 0.85, 0.96))
+	_update_screen_pos_y_label(PlayerController.SCREEN_POS_Y_DEFAULT_DEG)
+	screen_row.add_child(_pos_y_val_label)
 
 	# Passthrough toggle row directly under the Flat Only "Full" button
 	var pt_row := HBoxContainer.new()
-	pt_row.add_theme_constant_override("separation", 10)
+	pt_row.add_theme_constant_override("separation", 8)
 	page.add_child(pt_row)
 
 	var pt_indent := Control.new()
@@ -1293,16 +1451,25 @@ func _build_player_page(parent: Control) -> Control:
 	_passthrough_btn = Button.new()
 	_passthrough_btn.text = _tr("passthrough_on")
 	_passthrough_btn.toggle_mode = true
-	_passthrough_btn.custom_minimum_size = Vector2(154, 40)
+	_passthrough_btn.custom_minimum_size = Vector2(148, 40)
 	_passthrough_btn.add_theme_font_size_override("font_size", 18)
 	_passthrough_btn.pressed.connect(func(): if controller: controller.toggle_passthrough())
 	pt_row.add_child(_passthrough_btn)
+
+	_boundary_btn = Button.new()
+	_boundary_btn.text = _tr("boundary_on")
+	_boundary_btn.toggle_mode = true
+	_boundary_btn.button_pressed = true
+	_boundary_btn.custom_minimum_size = Vector2(148, 40)
+	_boundary_btn.add_theme_font_size_override("font_size", 18)
+	_boundary_btn.pressed.connect(_on_boundary_btn_pressed)
+	pt_row.add_child(_boundary_btn)
 
 	_hand_tracking_btn = Button.new()
 	_hand_tracking_btn.text = _tr("hand_tracking_off")
 	_hand_tracking_btn.toggle_mode = true
 	_hand_tracking_btn.visible = (OS.get_name() != "Windows")
-	_hand_tracking_btn.custom_minimum_size = Vector2(204, 40)
+	_hand_tracking_btn.custom_minimum_size = Vector2(192, 40)
 	_hand_tracking_btn.add_theme_font_size_override("font_size", 18)
 	_hand_tracking_btn.toggled.connect(func(on: bool):
 		_hand_tracking_btn.text = _tr("hand_tracking_on") if on else _tr("hand_tracking_off")
@@ -1314,7 +1481,7 @@ func _build_player_page(parent: Control) -> Control:
 	_adjust_btn = Button.new()
 	_bind_tr(_adjust_btn, "adjustment")
 	_adjust_btn.toggle_mode = true
-	_adjust_btn.custom_minimum_size = Vector2(154, 40)
+	_adjust_btn.custom_minimum_size = Vector2(138, 40)
 	_adjust_btn.add_theme_font_size_override("font_size", 18)
 	_adjust_btn.toggled.connect(func(on: bool):
 		if controller:
@@ -1328,7 +1495,7 @@ func _build_player_page(parent: Control) -> Control:
 
 	_kiosk_btn = Button.new()
 	_bind_tr(_kiosk_btn, "kiosk")
-	_kiosk_btn.custom_minimum_size = Vector2(126, 40)
+	_kiosk_btn.custom_minimum_size = Vector2(110, 40)
 	_kiosk_btn.add_theme_font_size_override("font_size", 18)
 	_kiosk_btn.pressed.connect(func():
 		if controller:
@@ -1338,7 +1505,7 @@ func _build_player_page(parent: Control) -> Control:
 
 	_pin_btn = Button.new()
 	_bind_tr(_pin_btn, "pin")
-	_pin_btn.custom_minimum_size = Vector2(96, 40)
+	_pin_btn.custom_minimum_size = Vector2(84, 40)
 	_pin_btn.add_theme_font_size_override("font_size", 18)
 	_pin_btn.pressed.connect(func():
 		if controller:
@@ -1530,10 +1697,14 @@ func _make_stereo_mode_icon(mode_idx: int) -> ImageTexture:
 		# SBS: two frames side by side (left | right)
 		draw_rect_box.call(0, 1, 10, h - 2, fill_a)
 		draw_rect_box.call(13, 1, w - 1, h - 2, fill_b)
-	else:
+	elif mode_idx == 2:
 		# Top-Bottom: two frames stacked vertically (top / bottom)
 		draw_rect_box.call(2, 0, w - 3, 6, fill_a)
 		draw_rect_box.call(2, 9, w - 3, h - 1, fill_b)
+	else:
+		# Frame Sequential: two overlapping offset frames (alternating L / R frames)
+		draw_rect_box.call(0, 0, 15, 11, fill_b)
+		draw_rect_box.call(7, 4, w - 1, h - 1, fill_a)
 
 	return ImageTexture.create_from_image(img)
 
@@ -1819,6 +1990,7 @@ func _select_network_subtab(sub_idx: int) -> void:
 	if _net_active_sub == 0 and sub_idx != 0 and _pages.size() > 1 and _pages[1].visible:
 		_record_current_smb_scroll(true)
 	_close_smb_keyboard()
+	_close_smb_add_dialog()
 	_close_jf_keyboard()
 	_close_emby_keyboard()
 	_net_active_sub = clampi(sub_idx, 0, maxi(0, _net_sub_pages.size() - 1))
@@ -1842,10 +2014,12 @@ func _enter_dlna_panel() -> void:
 func _make_show_image_toggle() -> Button:
 	var btn := Button.new()
 	_bind_tr(btn, "show_image")
+	btn.icon = _make_images_icon()
+	btn.add_theme_constant_override("h_separation", 6)
 	btn.toggle_mode = true
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.button_pressed = _show_images
-	btn.custom_minimum_size = Vector2(138, 38)
+	btn.custom_minimum_size = Vector2(102, 38)
 	btn.add_theme_font_size_override("font_size", 16)
 	btn.toggled.connect(_on_show_image_toggled)
 	_show_image_btns.append(btn)
@@ -1939,25 +2113,32 @@ func _build_dlna_panel(parent: Control) -> Control:
 	cols.add_child(right_col)
 
 	var list_hdr := HBoxContainer.new()
-	list_hdr.add_theme_constant_override("separation", 14)
+	list_hdr.add_theme_constant_override("separation", 6)
 	right_col.add_child(list_hdr)
-
-	var fl_lbl := Label.new()
-	_bind_tr(fl_lbl, "smb_file_list")
-	fl_lbl.add_theme_font_size_override("font_size", 18)
-	fl_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
-	list_hdr.add_child(fl_lbl)
 
 	_dlna_up_btn = Button.new()
 	_bind_tr(_dlna_up_btn, "smb_up")
 	_dlna_up_btn.icon = _make_folder_up_icon()
-	_dlna_up_btn.add_theme_constant_override("h_separation", 8)
-	_dlna_up_btn.custom_minimum_size = Vector2(106, 38)
+	_dlna_up_btn.add_theme_constant_override("h_separation", 6)
+	_dlna_up_btn.add_theme_font_size_override("font_size", 16)
+	_dlna_up_btn.custom_minimum_size = Vector2(84, 38)
 	_dlna_up_btn.disabled = true
 	_dlna_up_btn.pressed.connect(_dlna_go_up)
 	list_hdr.add_child(_dlna_up_btn)
 
 	list_hdr.add_child(_make_show_image_toggle())
+
+	_dlna_search_btn = Button.new()
+	_bind_tr(_dlna_search_btn, "fm_search")
+	_dlna_search_btn.icon = _make_search_icon()
+	_dlna_search_btn.add_theme_constant_override("h_separation", 6)
+	_dlna_search_btn.add_theme_font_size_override("font_size", 16)
+	_dlna_search_btn.custom_minimum_size = Vector2(96, 38)
+	_dlna_search_btn.disabled = true
+	_dlna_search_btn.pressed.connect(func(): _open_search_overlay("dlna"))
+	list_hdr.add_child(_dlna_search_btn)
+
+	list_hdr.add_child(_make_sort_menu_btn())
 
 	_dlna_path_label = Label.new()
 	_dlna_path_label.text = ""
@@ -2071,6 +2252,8 @@ func _dlna_update_breadcrumb() -> void:
 		_dlna_path_label.text = " / ".join(parts)
 	if _dlna_up_btn:
 		_dlna_up_btn.disabled = (_dlna_nav_stack.size() <= 1)
+	if _dlna_search_btn:
+		_dlna_search_btn.disabled = _dlna_cur_server.is_empty()
 
 func _dlna_open_folder(object_id: String, folder_name: String) -> void:
 	if _dlna_cur_server.is_empty():
@@ -2124,8 +2307,10 @@ func _render_dlna_file_list(items: Array, target_scroll: int) -> void:
 		_dlna_file_scroll.scroll_vertical = 0
 
 	var dlna_playlist: Array[Dictionary] = []
+	var sorted_items := _sort_file_list_items(items)
 	var added_count := 0
-	for item in items:
+	var search_hit_ctrl: Control = null
+	for item in sorted_items:
 		if not (item is Dictionary):
 			continue
 		var d: Dictionary = item
@@ -2144,10 +2329,12 @@ func _render_dlna_file_list(items: Array, target_scroll: int) -> void:
 			var cc: int = int(d.get("child_count", -1))
 			row_btn.text = ("📁  %s  (%d)" % [item_name, cc]) if cc >= 0 else ("📁  %s" % item_name)
 			row_btn.pressed.connect(func():
+				_clear_search_highlight()
 				_dlna_open_folder(obj_id, item_name)
 			)
 		else:
 			var media_url: String = str(d.get("url", ""))
+			var obj_id_f: String = str(d.get("object_id", ""))
 			var media_ext: String = str(d.get("ext", ""))
 			var sub_url: String = str(d.get("subtitle_url", ""))
 			var sub_name: String = str(d.get("subtitle_name", ""))
@@ -2165,18 +2352,20 @@ func _render_dlna_file_list(items: Array, target_scroll: int) -> void:
 			})
 			var meta_parts: Array[String] = []
 			if size_bytes > 0:
-				meta_parts.append(("%.0f KB" % (float(size_bytes) / 1024.0)) if size_bytes < 1048576 else ("%.1f MB" % (float(size_bytes) / 1048576.0)))
+				meta_parts.append(_format_file_size(size_bytes))
 			if not is_img and not dur_str.is_empty():
 				meta_parts.append(dur_str)
 			var meta_suffix := ("  (%s)" % " • ".join(meta_parts)) if not meta_parts.is_empty() else ""
 			row_btn.text = "%s  %s%s" % ["🖼️" if is_img else "🎬", item_name, meta_suffix]
 			var has_sub := (not is_img) and (not sub_url.is_empty() or bool(d.get("has_sub", false)))
+			row_btn.set_meta("has_sub_badge", has_sub)
 			if has_sub:
 				_attach_subtitle_badge(row_btn)
 			if not is_img:
 				row_btn.set_meta("media_key", "dlna:" + media_url.strip_edges())
-				row_btn.set_meta("has_sub_badge", has_sub)
 				_apply_last_played_highlight(row_btn)
+			if _apply_search_match_highlight(row_btn, "dlna", [media_url, obj_id_f, item_name]):
+				search_hit_ctrl = row_btn
 			row_btn.pressed.connect(func():
 				if controller:
 					controller.set_folder_playlist(dlna_playlist, play_idx)
@@ -2190,109 +2379,55 @@ func _render_dlna_file_list(items: Array, target_scroll: int) -> void:
 		_show_dlna_file_hint(_tr("dlna_empty_folder"))
 		return
 
-	_dlna_target_scroll = maxi(0, target_scroll)
-	_dlna_scroll_restore_frames = 3
-	if _dlna_file_scroll:
-		_dlna_file_scroll.scroll_vertical = _dlna_target_scroll
+	if search_hit_ctrl != null:
+		_dlna_scroll_restore_frames = 0
+		_schedule_search_scroll(_dlna_file_scroll, search_hit_ctrl)
+	else:
+		_dlna_target_scroll = maxi(0, target_scroll)
+		_dlna_scroll_restore_frames = 3
+		if _dlna_file_scroll:
+			_dlna_file_scroll.scroll_vertical = _dlna_target_scroll
 
 func _restore_smb_on_enter() -> void:
 	if not _smb_loaded_this_session and not _smb_last_server.is_empty() and controller:
-		_smb_server_input.text = _smb_last_server
-		_smb_user_input.text = _smb_last_user
-		_smb_pass_input.text = _smb_last_pass
 		_smb_connect(_smb_last_server, _smb_last_user, _smb_last_pass, _smb_last_share, _smb_last_path, true)
 	elif _smb_loaded_this_session:
 		var saved_scroll := int(_smb_scroll_positions.get(_current_smb_folder_key(), 0))
 		_schedule_smb_scroll_restore(saved_scroll)
 
 func _build_smb_panel(parent: Control) -> Control:
-	var page := VBoxContainer.new()
-	page.set_anchors_preset(Control.PRESET_FULL_RECT)
-	page.add_theme_constant_override("separation", 10)
-	parent.add_child(page)
-
-	# --- Top Row: SMB Server IP/Name + User Name + Password + Connect ---
-	var srv_row := HBoxContainer.new()
-	srv_row.add_theme_constant_override("separation", 8)
-	page.add_child(srv_row)
-
-	var srv_lbl := Label.new()
-	_bind_tr(srv_lbl, "smb_server_lbl")
-	srv_lbl.add_theme_font_size_override("font_size", 16)
-	srv_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
-	srv_row.add_child(srv_lbl)
-
-	_smb_server_input = LineEdit.new()
-	_smb_server_input.placeholder_text = "192.168.1.50"
-	_smb_server_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_smb_server_input.size_flags_stretch_ratio = 1.9
-	_smb_server_input.custom_minimum_size = Vector2(180, 44)
-	_wire_smb_input(_smb_server_input, "smb_server_lbl")
-	srv_row.add_child(_smb_server_input)
-	_smb_active_input = _smb_server_input
-
-	var user_lbl := Label.new()
-	_bind_tr(user_lbl, "smb_user_lbl")
-	user_lbl.add_theme_font_size_override("font_size", 16)
-	user_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
-	srv_row.add_child(user_lbl)
-
-	_smb_user_input = LineEdit.new()
-	_smb_user_input.placeholder_text = "guest"
-	_smb_user_input.custom_minimum_size = Vector2(110, 44)
-	_smb_user_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_smb_user_input.size_flags_stretch_ratio = 1.0
-	_wire_smb_input(_smb_user_input, "smb_user_lbl")
-	srv_row.add_child(_smb_user_input)
-
-	var pass_lbl := Label.new()
-	_bind_tr(pass_lbl, "smb_pass_lbl")
-	pass_lbl.add_theme_font_size_override("font_size", 16)
-	pass_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
-	srv_row.add_child(pass_lbl)
-
-	_smb_pass_input = LineEdit.new()
-	_smb_pass_input.secret = true
-	_smb_pass_input.placeholder_text = _tr("smb_optional")
-	_smb_pass_input.custom_minimum_size = Vector2(110, 44)
-	_smb_pass_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_smb_pass_input.size_flags_stretch_ratio = 1.0
-	_wire_smb_input(_smb_pass_input, "smb_pass_lbl")
-	srv_row.add_child(_smb_pass_input)
-
-	var connect_btn := Button.new()
-	_bind_tr(connect_btn, "smb_connect")
-	connect_btn.custom_minimum_size = Vector2(118, 44)
-	connect_btn.pressed.connect(func():
-		_close_smb_keyboard()
-		_smb_connect(_smb_server_input.text.strip_edges(), _smb_user_input.text, _smb_pass_input.text, "", "")
-	)
-	srv_row.add_child(connect_btn)
-
-	# --- Body stack (allows floating VR keyboard overlay) ---
-	var body_stack := Control.new()
-	body_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	page.add_child(body_stack)
-
 	var cols := HBoxContainer.new()
 	cols.set_anchors_preset(Control.PRESET_FULL_RECT)
 	cols.add_theme_constant_override("separation", 18)
-	body_stack.add_child(cols)
+	parent.add_child(cols)
 
-	# --- Left Column: Previous Server List ---
+	# --- Left Column: Server List + Add (+) button ---
 	var left_col := VBoxContainer.new()
 	left_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	left_col.size_flags_stretch_ratio = 0.30
 	left_col.add_theme_constant_override("separation", 8)
 	cols.add_child(left_col)
 
+	var srv_hdr := HBoxContainer.new()
+	srv_hdr.add_theme_constant_override("separation", 8)
+	left_col.add_child(srv_hdr)
+
 	var prev_lbl := Label.new()
 	_bind_tr(prev_lbl, "smb_prev_servers")
+	prev_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	prev_lbl.add_theme_font_size_override("font_size", 18)
 	prev_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
 	prev_lbl.custom_minimum_size = Vector2(0, 38)
 	prev_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	left_col.add_child(prev_lbl)
+	srv_hdr.add_child(prev_lbl)
+
+	_smb_add_btn = Button.new()
+	_smb_add_btn.icon = _make_plus_icon()
+	_smb_add_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_smb_add_btn.focus_mode = Control.FOCUS_NONE
+	_smb_add_btn.custom_minimum_size = Vector2(44, 38)
+	_smb_add_btn.pressed.connect(_open_smb_add_dialog)
+	srv_hdr.add_child(_smb_add_btn)
 
 	var box_style := StyleBoxFlat.new()
 	box_style.bg_color = Color(0.08, 0.11, 0.16, 0.95)
@@ -2333,25 +2468,44 @@ func _build_smb_panel(parent: Control) -> Control:
 	cols.add_child(right_col)
 
 	var list_hdr := HBoxContainer.new()
-	list_hdr.add_theme_constant_override("separation", 14)
+	list_hdr.add_theme_constant_override("separation", 6)
 	right_col.add_child(list_hdr)
-
-	var fl_lbl := Label.new()
-	_bind_tr(fl_lbl, "smb_file_list")
-	fl_lbl.add_theme_font_size_override("font_size", 18)
-	fl_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
-	list_hdr.add_child(fl_lbl)
 
 	_smb_up_btn = Button.new()
 	_bind_tr(_smb_up_btn, "smb_up")
 	_smb_up_btn.icon = _make_folder_up_icon()
-	_smb_up_btn.add_theme_constant_override("h_separation", 8)
-	_smb_up_btn.custom_minimum_size = Vector2(106, 38)
+	_smb_up_btn.add_theme_constant_override("h_separation", 6)
+	_smb_up_btn.add_theme_font_size_override("font_size", 16)
+	_smb_up_btn.custom_minimum_size = Vector2(84, 38)
 	_smb_up_btn.disabled = true
 	_smb_up_btn.pressed.connect(_smb_go_up)
 	list_hdr.add_child(_smb_up_btn)
 
 	list_hdr.add_child(_make_show_image_toggle())
+
+	_smb_search_btn = Button.new()
+	_bind_tr(_smb_search_btn, "fm_search")
+	_smb_search_btn.icon = _make_search_icon()
+	_smb_search_btn.add_theme_constant_override("h_separation", 6)
+	_smb_search_btn.add_theme_font_size_override("font_size", 16)
+	_smb_search_btn.custom_minimum_size = Vector2(96, 38)
+	_smb_search_btn.disabled = true
+	_smb_search_btn.pressed.connect(func(): _open_search_overlay("smb"))
+	list_hdr.add_child(_smb_search_btn)
+
+	list_hdr.add_child(_make_sort_menu_btn())
+
+	_smb_modify_btn = Button.new()
+	_smb_modify_btn.text = _tr("fm_modify")
+	_smb_modify_btn.icon = _make_modify_icon()
+	_smb_modify_btn.add_theme_constant_override("h_separation", 6)
+	_smb_modify_btn.add_theme_font_size_override("font_size", 16)
+	_smb_modify_btn.toggle_mode = true
+	_smb_modify_btn.focus_mode = Control.FOCUS_NONE
+	_smb_modify_btn.custom_minimum_size = Vector2(98, 38)
+	_smb_modify_btn.disabled = true
+	_smb_modify_btn.toggled.connect(func(on: bool): _set_modify_mode("smb", on))
+	list_hdr.add_child(_smb_modify_btn)
 
 	_smb_path_label = Label.new()
 	_smb_path_label.text = ""
@@ -2360,6 +2514,9 @@ func _build_smb_panel(parent: Control) -> Control:
 	_smb_path_label.add_theme_font_size_override("font_size", 16)
 	_smb_path_label.add_theme_color_override("font_color", Color(0.55, 0.78, 0.98))
 	list_hdr.add_child(_smb_path_label)
+
+	right_col.add_child(_build_modify_action_bar("smb"))
+	right_col.add_child(_build_clipboard_bar("smb"))
 
 	var file_panel := PanelContainer.new()
 	file_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -2385,34 +2542,203 @@ func _build_smb_panel(parent: Control) -> Control:
 	init_lbl.add_theme_color_override("font_color", Color(0.65, 0.72, 0.82))
 	_smb_file_list.add_child(init_lbl)
 
-	# --- Floating soft keyboard overlay for Server / User / Password entry ---
+	_refresh_smb_prev_list()
+	return cols
+
+func _build_smb_add_dialog() -> void:
+	_smb_add_panel = PanelContainer.new()
+	_smb_add_panel.visible = false
+	_smb_add_panel.z_index = 10
+	_smb_add_panel.anchor_left = 0.12
+	_smb_add_panel.anchor_right = 0.88
+	_smb_add_panel.anchor_top = 0.08
+	_smb_add_panel.anchor_bottom = 0.92
+	var dlg_style := StyleBoxFlat.new()
+	dlg_style.bg_color = Color(0.065, 0.095, 0.145, 0.99)
+	dlg_style.corner_radius_top_left = 14
+	dlg_style.corner_radius_top_right = 14
+	dlg_style.corner_radius_bottom_left = 14
+	dlg_style.corner_radius_bottom_right = 14
+	dlg_style.border_width_top = 2
+	dlg_style.border_width_bottom = 2
+	dlg_style.border_width_left = 2
+	dlg_style.border_width_right = 2
+	dlg_style.border_color = Color(0.38, 0.78, 1.0, 0.92)
+	dlg_style.content_margin_left = 20
+	dlg_style.content_margin_right = 20
+	dlg_style.content_margin_top = 16
+	dlg_style.content_margin_bottom = 16
+	_smb_add_panel.add_theme_stylebox_override("panel", dlg_style)
+	add_child(_smb_add_panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+	_smb_add_panel.add_child(vbox)
+
+	# Header
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 12)
+	vbox.add_child(hdr)
+
+	var title_lbl := Label.new()
+	_bind_tr(title_lbl, "smb_add_title")
+	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_lbl.add_theme_font_size_override("font_size", 22)
+	title_lbl.add_theme_color_override("font_color", Color(0.50, 0.85, 1.0))
+	hdr.add_child(title_lbl)
+
+	var close_btn := Button.new()
+	_bind_tr(close_btn, "close")
+	close_btn.focus_mode = Control.FOCUS_NONE
+	close_btn.custom_minimum_size = Vector2(96, 40)
+	close_btn.pressed.connect(_close_smb_add_dialog)
+	hdr.add_child(close_btn)
+
+	# Server IP / Name row
+	var r_srv := HBoxContainer.new()
+	r_srv.add_theme_constant_override("separation", 12)
+	vbox.add_child(r_srv)
+
+	var srv_lbl := Label.new()
+	_bind_tr(srv_lbl, "smb_server_lbl")
+	srv_lbl.custom_minimum_size = Vector2(205, 0)
+	srv_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	srv_lbl.add_theme_font_size_override("font_size", 18)
+	srv_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
+	r_srv.add_child(srv_lbl)
+
+	_smb_server_input = LineEdit.new()
+	_smb_server_input.placeholder_text = "192.168.1.50"
+	_smb_server_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_smb_server_input.custom_minimum_size = Vector2(0, 44)
+	_smb_server_input.text_submitted.connect(func(_t: String): _submit_smb_add_dialog())
+	_wire_smb_input(_smb_server_input, "smb_server_lbl")
+	r_srv.add_child(_smb_server_input)
+	_smb_active_input = _smb_server_input
+
+	# User Name row
+	var r_usr := HBoxContainer.new()
+	r_usr.add_theme_constant_override("separation", 12)
+	vbox.add_child(r_usr)
+
+	var user_lbl := Label.new()
+	_bind_tr(user_lbl, "smb_user_lbl")
+	user_lbl.custom_minimum_size = Vector2(205, 0)
+	user_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	user_lbl.add_theme_font_size_override("font_size", 18)
+	user_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
+	r_usr.add_child(user_lbl)
+
+	_smb_user_input = LineEdit.new()
+	_smb_user_input.placeholder_text = "guest"
+	_smb_user_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_smb_user_input.custom_minimum_size = Vector2(0, 44)
+	_smb_user_input.text_submitted.connect(func(_t: String): _submit_smb_add_dialog())
+	_wire_smb_input(_smb_user_input, "smb_user_lbl")
+	r_usr.add_child(_smb_user_input)
+
+	# Password row
+	var r_pwd := HBoxContainer.new()
+	r_pwd.add_theme_constant_override("separation", 12)
+	vbox.add_child(r_pwd)
+
+	var pass_lbl := Label.new()
+	_bind_tr(pass_lbl, "smb_pass_lbl")
+	pass_lbl.custom_minimum_size = Vector2(205, 0)
+	pass_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	pass_lbl.add_theme_font_size_override("font_size", 18)
+	pass_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
+	r_pwd.add_child(pass_lbl)
+
+	_smb_pass_input = LineEdit.new()
+	_smb_pass_input.secret = true
+	_smb_pass_input.placeholder_text = _tr("smb_optional")
+	_smb_pass_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_smb_pass_input.custom_minimum_size = Vector2(0, 44)
+	_smb_pass_input.text_submitted.connect(func(_t: String): _submit_smb_add_dialog())
+	_wire_smb_input(_smb_pass_input, "smb_pass_lbl")
+	r_pwd.add_child(_smb_pass_input)
+
+	# Action row (Keyboard toggle + Cancel + Connect)
+	var act_row := HBoxContainer.new()
+	act_row.add_theme_constant_override("separation", 12)
+	vbox.add_child(act_row)
+
+	_smb_add_kb_toggle_btn = Button.new()
+	_smb_add_kb_toggle_btn.icon = _make_keyboard_icon()
+	_smb_add_kb_toggle_btn.toggle_mode = true
+	_smb_add_kb_toggle_btn.focus_mode = Control.FOCUS_NONE
+	_smb_add_kb_toggle_btn.custom_minimum_size = Vector2(56, 44)
+	_smb_add_kb_toggle_btn.toggled.connect(func(on: bool):
+		if on:
+			_open_smb_keyboard(_smb_active_input if _smb_active_input else _smb_server_input, _smb_kb_active_key)
+		else:
+			_close_smb_keyboard()
+	)
+	act_row.add_child(_smb_add_kb_toggle_btn)
+
+	var act_spacer := Control.new()
+	act_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	act_row.add_child(act_spacer)
+
+	var cancel_btn := Button.new()
+	_bind_tr(cancel_btn, "fm_cancel")
+	cancel_btn.focus_mode = Control.FOCUS_NONE
+	cancel_btn.custom_minimum_size = Vector2(112, 44)
+	cancel_btn.pressed.connect(_close_smb_add_dialog)
+	act_row.add_child(cancel_btn)
+
+	var connect_btn := Button.new()
+	_bind_tr(connect_btn, "smb_connect")
+	connect_btn.focus_mode = Control.FOCUS_NONE
+	connect_btn.custom_minimum_size = Vector2(138, 44)
+	var conn_norm := StyleBoxFlat.new()
+	conn_norm.bg_color = Color(0.16, 0.46, 0.76, 0.98)
+	conn_norm.corner_radius_top_left = 10
+	conn_norm.corner_radius_top_right = 10
+	conn_norm.corner_radius_bottom_left = 10
+	conn_norm.corner_radius_bottom_right = 10
+	conn_norm.border_width_top = 1
+	conn_norm.border_width_bottom = 1
+	conn_norm.border_width_left = 1
+	conn_norm.border_width_right = 1
+	conn_norm.border_color = Color(0.45, 0.86, 1.0, 0.95)
+	conn_norm.content_margin_left = 14
+	conn_norm.content_margin_right = 14
+	conn_norm.content_margin_top = 8
+	conn_norm.content_margin_bottom = 8
+	var conn_hov := conn_norm.duplicate() as StyleBoxFlat
+	conn_hov.bg_color = Color(0.22, 0.58, 0.90, 1.0)
+	connect_btn.add_theme_stylebox_override("normal", conn_norm)
+	connect_btn.add_theme_stylebox_override("hover", conn_hov)
+	connect_btn.add_theme_stylebox_override("pressed", conn_hov)
+	connect_btn.pressed.connect(_submit_smb_add_dialog)
+	act_row.add_child(connect_btn)
+
+	# --- Built-in VR soft keyboard inside Add SMB Server dialog ---
 	_smb_kb_panel = PanelContainer.new()
 	_smb_kb_panel.visible = false
-	_smb_kb_panel.anchor_left = 0.0
-	_smb_kb_panel.anchor_right = 1.0
-	_smb_kb_panel.anchor_top = 1.0
-	_smb_kb_panel.anchor_bottom = 1.0
-	_smb_kb_panel.offset_top = -302.0
+	_smb_kb_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	var kbp_style := StyleBoxFlat.new()
-	kbp_style.bg_color = Color(0.07, 0.10, 0.15, 0.98)
-	kbp_style.corner_radius_top_left = 14
-	kbp_style.corner_radius_top_right = 14
-	kbp_style.corner_radius_bottom_left = 14
-	kbp_style.corner_radius_bottom_right = 14
-	kbp_style.border_width_top = 2
-	kbp_style.border_width_bottom = 2
-	kbp_style.border_width_left = 2
-	kbp_style.border_width_right = 2
-	kbp_style.border_color = Color(0.35, 0.72, 1.0, 0.85)
-	kbp_style.content_margin_left = 12
-	kbp_style.content_margin_right = 12
-	kbp_style.content_margin_top = 10
-	kbp_style.content_margin_bottom = 10
+	kbp_style.bg_color = Color(0.08, 0.11, 0.17, 0.98)
+	kbp_style.corner_radius_top_left = 10
+	kbp_style.corner_radius_top_right = 10
+	kbp_style.corner_radius_bottom_left = 10
+	kbp_style.corner_radius_bottom_right = 10
+	kbp_style.border_width_top = 1
+	kbp_style.border_width_bottom = 1
+	kbp_style.border_width_left = 1
+	kbp_style.border_width_right = 1
+	kbp_style.border_color = Color(0.32, 0.68, 0.96, 0.82)
+	kbp_style.content_margin_left = 10
+	kbp_style.content_margin_right = 10
+	kbp_style.content_margin_top = 8
+	kbp_style.content_margin_bottom = 8
 	_smb_kb_panel.add_theme_stylebox_override("panel", kbp_style)
-	body_stack.add_child(_smb_kb_panel)
+	vbox.add_child(_smb_kb_panel)
 
 	var kb_vbox := VBoxContainer.new()
-	kb_vbox.add_theme_constant_override("separation", 6)
+	kb_vbox.add_theme_constant_override("separation", 5)
 	_smb_kb_panel.add_child(kb_vbox)
 
 	var kb_hdr := HBoxContainer.new()
@@ -2420,16 +2746,16 @@ func _build_smb_panel(parent: Control) -> Control:
 	kb_vbox.add_child(kb_hdr)
 
 	_smb_kb_title_label = Label.new()
-	_smb_kb_title_label.text = "Editing: SMB Server IP/Name"
+	_smb_kb_title_label.text = _tr("editing_fmt", [_tr("smb_server_lbl").trim_suffix(":")])
 	_smb_kb_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_smb_kb_title_label.add_theme_font_size_override("font_size", 16)
+	_smb_kb_title_label.add_theme_font_size_override("font_size", 15)
 	_smb_kb_title_label.add_theme_color_override("font_color", Color(0.55, 0.82, 1.0))
 	kb_hdr.add_child(_smb_kb_title_label)
 
 	var close_kb_btn := Button.new()
 	_bind_tr(close_kb_btn, "close")
 	close_kb_btn.focus_mode = Control.FOCUS_NONE
-	close_kb_btn.custom_minimum_size = Vector2(110, 38)
+	close_kb_btn.custom_minimum_size = Vector2(96, 34)
 	close_kb_btn.pressed.connect(_close_smb_keyboard)
 	kb_hdr.add_child(close_kb_btn)
 
@@ -2441,14 +2767,14 @@ func _build_smb_panel(parent: Control) -> Control:
 	]
 	for r in smb_rows:
 		var hbox := HBoxContainer.new()
-		hbox.add_theme_constant_override("separation", 6)
+		hbox.add_theme_constant_override("separation", 5)
 		kb_vbox.add_child(hbox)
 		for key_label in r:
 			var kb := Button.new()
 			kb.text = key_label
 			kb.focus_mode = Control.FOCUS_NONE
 			kb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			kb.custom_minimum_size = Vector2(0, 48)
+			kb.custom_minimum_size = Vector2(0, 44)
 			if key_label == "SHIFT":
 				kb.toggle_mode = true
 				kb.toggled.connect(func(on: bool):
@@ -2470,15 +2796,52 @@ func _build_smb_panel(parent: Control) -> Control:
 				)
 			hbox.add_child(kb)
 
-	if not _smb_last_server.is_empty():
-		_smb_server_input.text = _smb_last_server
-		_smb_user_input.text = _smb_last_user
-		_smb_pass_input.text = _smb_last_pass
-	_refresh_smb_prev_list()
-	return page
+func _open_smb_add_dialog() -> void:
+	if _smb_add_panel == null:
+		return
+	_close_search_overlay()
+	_close_confirm_delete()
+	if _smb_server_input:
+		_smb_server_input.text = ""
+	if _smb_user_input:
+		_smb_user_input.text = ""
+	if _smb_pass_input:
+		_smb_pass_input.text = ""
+	_smb_active_input = _smb_server_input
+	_smb_kb_active_key = "smb_server_lbl"
+	_smb_add_panel.visible = true
+	if OS.get_name() != "Windows":
+		_open_smb_keyboard(_smb_server_input, "smb_server_lbl")
+	else:
+		_close_smb_keyboard()
+	if _smb_server_input:
+		_smb_server_input.grab_focus()
+
+func _close_smb_add_dialog() -> void:
+	_close_smb_keyboard()
+	if _smb_add_panel:
+		_smb_add_panel.visible = false
+
+func _submit_smb_add_dialog() -> void:
+	var srv := _smb_server_input.text.strip_edges() if _smb_server_input else ""
+	var usr := _smb_user_input.text if _smb_user_input else ""
+	var pwd := _smb_pass_input.text if _smb_pass_input else ""
+	if srv.is_empty():
+		if _status_label:
+			_status_label.text = "Please enter an SMB Server IP/Name."
+		return
+	_close_smb_add_dialog()
+	_smb_connect(srv, usr, pwd, "", "")
 
 func _wire_smb_input(input: LineEdit, label_name: String) -> void:
-	input.focus_entered.connect(func(): _open_smb_keyboard(input, label_name))
+	input.focus_entered.connect(func():
+		_smb_active_input = input
+		_smb_kb_active_key = label_name
+		if _smb_kb_title_label:
+			_smb_kb_title_label.text = _tr("editing_fmt", [_tr(label_name).trim_suffix(":")])
+		if OS.get_name() != "Windows":
+			_open_smb_keyboard(input, label_name)
+	)
 	input.gui_input.connect(func(event: InputEvent):
 		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 			_open_smb_keyboard(input, label_name)
@@ -2491,10 +2854,20 @@ func _open_smb_keyboard(target: LineEdit, label_key: String) -> void:
 		_smb_kb_title_label.text = _tr("editing_fmt", [_tr(label_key).trim_suffix(":")])
 	if _smb_kb_panel:
 		_smb_kb_panel.visible = true
+	if _smb_add_panel:
+		_smb_add_panel.anchor_top = 0.08
+		_smb_add_panel.anchor_bottom = 0.92
+	if _smb_add_kb_toggle_btn:
+		_smb_add_kb_toggle_btn.set_pressed_no_signal(true)
 
 func _close_smb_keyboard() -> void:
 	if _smb_kb_panel:
 		_smb_kb_panel.visible = false
+	if _smb_add_panel:
+		_smb_add_panel.anchor_top = 0.24
+		_smb_add_panel.anchor_bottom = 0.72
+	if _smb_add_kb_toggle_btn:
+		_smb_add_kb_toggle_btn.set_pressed_no_signal(false)
 
 func _delete_char_left_of_caret(target: LineEdit) -> void:
 	target.grab_focus()
@@ -2609,24 +2982,25 @@ func _refresh_smb_prev_list() -> void:
 		child.queue_free()
 	if _smb_servers.is_empty():
 		var empty := Label.new()
-		empty.text = "No saved servers yet."
+		empty.text = _tr("smb_no_saved")
 		empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		empty.add_theme_color_override("font_color", Color(0.60, 0.68, 0.78))
 		_smb_prev_list.add_child(empty)
 		return
+	var active_srv := (_smb_cur_server if not _smb_cur_server.is_empty() else _smb_cur_host).strip_edges().to_lower()
 	for entry in _smb_servers:
 		var srv: String = str(entry.get("server", ""))
 		var usr: String = str(entry.get("user", ""))
 		var pwd: String = str(entry.get("pass", ""))
+		var is_sel := (not active_srv.is_empty()) and (srv.strip_edges().to_lower() == active_srv)
 		var b := Button.new()
+		b.toggle_mode = true
+		b.button_pressed = is_sel
 		b.text = srv if usr.is_empty() else "%s\n(%s)" % [srv, usr]
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		b.clip_text = true
-		b.custom_minimum_size = Vector2(0, 48)
+		b.custom_minimum_size = Vector2(0, 52)
 		b.pressed.connect(func():
-			_smb_server_input.text = srv
-			_smb_user_input.text = usr
-			_smb_pass_input.text = pwd
 			_smb_connect(srv, usr, pwd, "", "")
 		)
 		_smb_prev_list.add_child(b)
@@ -2637,7 +3011,10 @@ func _smb_connect(server: String, user: String, pwd: String, share: String, rel_
 			_status_label.text = "Please enter an SMB Server IP/Name."
 		return
 	_smb_cur_server = server
+	_smb_cur_user = user
+	_smb_cur_pass = pwd
 	_smb_restore_scroll_on_load = restore_scroll
+	_refresh_smb_prev_list()
 	if _smb_file_list:
 		for child in _smb_file_list.get_children():
 			child.queue_free()
@@ -2656,9 +3033,9 @@ func _smb_go_up() -> void:
 	if not _smb_cur_path.is_empty():
 		var slash := _smb_cur_path.rfind("/")
 		var parent_path := "" if slash < 0 else _smb_cur_path.left(slash)
-		_smb_connect(target_srv, _smb_user_input.text, _smb_pass_input.text, _smb_cur_share, parent_path, true)
+		_smb_connect(target_srv, _smb_cur_user, _smb_cur_pass, _smb_cur_share, parent_path, true)
 	elif not _smb_cur_share.is_empty():
-		_smb_connect(target_srv, _smb_user_input.text, _smb_pass_input.text, "", "", true)
+		_smb_connect(target_srv, _smb_cur_user, _smb_cur_pass, "", "", true)
 
 func _on_smb_list_received(result: Dictionary) -> void:
 	_smb_restoring_scroll = true
@@ -2684,11 +3061,11 @@ func _on_smb_list_received(result: Dictionary) -> void:
 	_smb_cur_path = str(result.get("path", ""))
 	_smb_loaded_this_session = true
 	_smb_last_server = _smb_cur_host if not _smb_cur_host.is_empty() else _smb_cur_server
-	_smb_last_user = _smb_user_input.text
-	_smb_last_pass = _smb_pass_input.text
+	_smb_last_user = _smb_cur_user
+	_smb_last_pass = _smb_cur_pass
 	_smb_last_share = _smb_cur_share
 	_smb_last_path = _smb_cur_path
-	_record_smb_server(_smb_cur_server, _smb_user_input.text, _smb_pass_input.text)
+	_record_smb_server(_smb_cur_server, _smb_cur_user, _smb_cur_pass)
 
 	var path_disp := "//" + _smb_cur_host
 	if not _smb_cur_share.is_empty():
@@ -2697,6 +3074,16 @@ func _on_smb_list_received(result: Dictionary) -> void:
 		path_disp += "/" + _smb_cur_path
 	_smb_path_label.text = path_disp
 	_smb_up_btn.disabled = _smb_cur_share.is_empty()
+	if _smb_search_btn:
+		_smb_search_btn.disabled = _smb_cur_share.is_empty()
+	if _smb_modify_btn:
+		_smb_modify_btn.disabled = _smb_cur_share.is_empty()
+	_smb_selected.clear()
+	if _smb_cur_share.is_empty() and _smb_modify_mode:
+		_smb_modify_mode = false
+		if _smb_modify_btn:
+			_smb_modify_btn.set_pressed_no_signal(false)
+	_refresh_modify_ui("smb")
 
 	var items: Array = result.get("items", [])
 	_smb_last_items = items.duplicate()
@@ -2718,10 +3105,13 @@ func _render_smb_file_list(items: Array, restore_target: int) -> void:
 
 	var smb_video_entries: Array[Dictionary] = []
 	var smb_srv_for_list := _smb_cur_host if not _smb_cur_host.is_empty() else _smb_cur_server
-	var smb_usr_for_list := _smb_user_input.text
-	var smb_pwd_for_list := _smb_pass_input.text
+	var smb_usr_for_list := _smb_cur_user
+	var smb_pwd_for_list := _smb_cur_pass
+	var can_modify := _smb_modify_mode and not _smb_cur_share.is_empty()
+	var sorted_items := _sort_file_list_items(items)
 	var added_count := 0
-	for item in items:
+	var search_hit_ctrl: Control = null
+	for item in sorted_items:
 		if not (item is Dictionary):
 			continue
 		var d: Dictionary = item
@@ -2737,13 +3127,44 @@ func _render_smb_file_list(items: Array, restore_target: int) -> void:
 		var row_btn := Button.new()
 		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		row_btn.clip_text = true
+		row_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row_btn.custom_minimum_size = Vector2(0, 50)
+
+		var sel_key := _norm_match_key(item_share + "/" + item_path)
+		var sel_desc := {
+			"name": item_name,
+			"share": item_share,
+			"path": item_path,
+			"is_dir": is_dir,
+		}
+		var cb: CheckBox = null
+		var row_host: Control = row_btn
+		if can_modify and not item_path.is_empty():
+			var hbox := HBoxContainer.new()
+			hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			hbox.add_theme_constant_override("separation", 8)
+			cb = CheckBox.new()
+			cb.focus_mode = Control.FOCUS_NONE
+			cb.custom_minimum_size = Vector2(36, 50)
+			cb.button_pressed = _smb_selected.has(sel_key)
+			cb.toggled.connect(func(checked: bool):
+				if checked:
+					_smb_selected[sel_key] = sel_desc
+				else:
+					_smb_selected.erase(sel_key)
+				_refresh_modify_ui("smb")
+			)
+			hbox.add_child(cb)
+			hbox.add_child(row_btn)
+			row_host = hbox
+
 		if is_dir:
 			row_btn.text = "📁  %s" % item_name
 			row_btn.pressed.connect(func():
+				_clear_search_highlight()
 				_record_current_smb_scroll(true)
 				var srv := _smb_cur_host if not _smb_cur_host.is_empty() else _smb_cur_server
-				_smb_connect(srv, _smb_user_input.text, _smb_pass_input.text, item_share, item_path, false)
+				_smb_connect(srv, _smb_cur_user, _smb_cur_pass, item_share, item_path, false)
 			)
 		else:
 			var vid_idx := smb_video_entries.size()
@@ -2756,26 +3177,34 @@ func _render_smb_file_list(items: Array, restore_target: int) -> void:
 				"path": item_path,
 				"name": item_name,
 			})
-			var size_str := ("%.0f KB" % (float(size_bytes) / 1024.0)) if size_bytes < 1048576 else ("%.1f MB" % (float(size_bytes) / 1048576.0))
+			var size_str := _format_file_size(size_bytes)
 			row_btn.text = "%s  %s  (%s)" % ["🖼️" if is_img else "🎬", item_name, size_str]
 			var has_sub := (not is_img) and bool(d.get("has_sub", false))
+			row_btn.set_meta("has_sub_badge", has_sub)
 			if has_sub:
 				_attach_subtitle_badge(row_btn)
 			if not is_img:
 				var norm_rel := item_path.replace("\\", "/")
 				row_btn.set_meta("media_key", "smb:" + smb_srv_for_list.strip_edges().to_lower() + "/" + item_share + "/" + norm_rel)
-				row_btn.set_meta("has_sub_badge", has_sub)
 				_apply_last_played_highlight(row_btn)
-			row_btn.pressed.connect(func():
-				_record_current_smb_scroll(true)
-				if controller:
-					controller.set_folder_playlist(smb_video_entries, vid_idx)
-					controller.smb_play(smb_srv_for_list, smb_usr_for_list, smb_pwd_for_list, item_share, item_path, item_name)
-					_select_tab(0)
-			)
-		_smb_file_list.add_child(row_btn)
+			if _apply_search_match_highlight(row_btn, "smb", [item_share + "/" + item_path, item_path, item_name]):
+				search_hit_ctrl = row_host
+			if cb != null:
+				row_btn.pressed.connect(func():
+					cb.button_pressed = not cb.button_pressed
+				)
+			else:
+				row_btn.pressed.connect(func():
+					_record_current_smb_scroll(true)
+					if controller:
+						controller.set_folder_playlist(smb_video_entries, vid_idx)
+						controller.smb_play(smb_srv_for_list, smb_usr_for_list, smb_pwd_for_list, item_share, item_path, item_name)
+						_select_tab(0)
+				)
+		_smb_file_list.add_child(row_host)
 		added_count += 1
 
+	_refresh_modify_ui("smb")
 	if added_count == 0:
 		_smb_restoring_scroll = false
 		var empty := Label.new()
@@ -2784,15 +3213,20 @@ func _render_smb_file_list(items: Array, restore_target: int) -> void:
 		_smb_file_list.add_child(empty)
 		return
 
-	_schedule_smb_scroll_restore(restore_target)
+	if search_hit_ctrl != null:
+		_smb_restoring_scroll = false
+		_smb_scroll_restore_frames = 0
+		_schedule_search_scroll(_smb_file_scroll, search_hit_ctrl)
+	else:
+		_schedule_smb_scroll_restore(restore_target)
 
 func _build_library_page(parent: Control) -> Control:
 	if _is_windows_local_browser:
 		return _build_win_local_browser_page(parent)
-	var page := VBoxContainer.new()
-	page.set_anchors_preset(Control.PRESET_FULL_RECT)
-	page.add_theme_constant_override("separation", 10)
-	parent.add_child(page)
+	var cols := HBoxContainer.new()
+	cols.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cols.add_theme_constant_override("separation", 14)
+	parent.add_child(cols)
 
 	var box_style := StyleBoxFlat.new()
 	box_style.bg_color = Color(0.08, 0.11, 0.16, 0.95)
@@ -2810,26 +3244,95 @@ func _build_library_page(parent: Control) -> Control:
 	box_style.content_margin_top = 10
 	box_style.content_margin_bottom = 10
 
-	var list_hdr := HBoxContainer.new()
-	list_hdr.add_theme_constant_override("separation", 14)
-	page.add_child(list_hdr)
+	# --- Left Column: Android Storage Volumes (auto-shown when USB OTG drive is connected) ---
+	_android_storage_col = VBoxContainer.new()
+	_android_storage_col.custom_minimum_size = Vector2(182, 0)
+	_android_storage_col.add_theme_constant_override("separation", 8)
+	_android_storage_col.visible = false
+	cols.add_child(_android_storage_col)
 
-	var fl_lbl := Label.new()
-	_bind_tr(fl_lbl, "smb_file_list")
-	fl_lbl.add_theme_font_size_override("font_size", 18)
-	fl_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
-	list_hdr.add_child(fl_lbl)
+	var stor_lbl := Label.new()
+	_bind_tr(stor_lbl, "local_storage_title")
+	stor_lbl.clip_text = true
+	stor_lbl.add_theme_font_size_override("font_size", 18)
+	stor_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
+	stor_lbl.custom_minimum_size = Vector2(0, 38)
+	stor_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_android_storage_col.add_child(stor_lbl)
+
+	var stor_panel := PanelContainer.new()
+	stor_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stor_panel.add_theme_stylebox_override("panel", box_style)
+	_android_storage_col.add_child(stor_panel)
+
+	var stor_scroll := ScrollContainer.new()
+	stor_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	stor_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stor_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	stor_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	stor_panel.add_child(stor_scroll)
+
+	_android_storage_list = VBoxContainer.new()
+	_android_storage_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_android_storage_list.add_theme_constant_override("separation", 6)
+	stor_scroll.add_child(_android_storage_list)
+
+	# --- Right Column: Toolbar & File List ---
+	var page := VBoxContainer.new()
+	page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	page.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	page.add_theme_constant_override("separation", 10)
+	cols.add_child(page)
+
+	var list_hdr := HBoxContainer.new()
+	list_hdr.add_theme_constant_override("separation", 6)
+	page.add_child(list_hdr)
 
 	_win_local_up_btn = Button.new()
 	_bind_tr(_win_local_up_btn, "smb_up")
 	_win_local_up_btn.icon = _make_folder_up_icon()
-	_win_local_up_btn.add_theme_constant_override("h_separation", 8)
-	_win_local_up_btn.custom_minimum_size = Vector2(106, 38)
+	_win_local_up_btn.add_theme_constant_override("h_separation", 6)
+	_win_local_up_btn.add_theme_font_size_override("font_size", 16)
+	_win_local_up_btn.custom_minimum_size = Vector2(84, 38)
 	_win_local_up_btn.disabled = true
 	_win_local_up_btn.pressed.connect(_win_local_go_up)
 	list_hdr.add_child(_win_local_up_btn)
 
+	_android_usb_btn = Button.new()
+	_bind_tr(_android_usb_btn, "usb_scan")
+	_android_usb_btn.icon = _make_usb_icon()
+	_android_usb_btn.add_theme_constant_override("h_separation", 6)
+	_android_usb_btn.add_theme_font_size_override("font_size", 16)
+	_android_usb_btn.custom_minimum_size = Vector2(84, 38)
+	_android_usb_btn.pressed.connect(func():
+		if controller:
+			controller.refresh_usb_devices()
+	)
+	list_hdr.add_child(_android_usb_btn)
+
 	list_hdr.add_child(_make_show_image_toggle())
+
+	_local_search_btn = Button.new()
+	_bind_tr(_local_search_btn, "fm_search")
+	_local_search_btn.icon = _make_search_icon()
+	_local_search_btn.add_theme_constant_override("h_separation", 6)
+	_local_search_btn.add_theme_font_size_override("font_size", 16)
+	_local_search_btn.custom_minimum_size = Vector2(96, 38)
+	_local_search_btn.pressed.connect(func(): _open_search_overlay("local"))
+	list_hdr.add_child(_local_search_btn)
+
+	list_hdr.add_child(_make_sort_menu_btn())
+
+	_local_modify_btn = Button.new()
+	_local_modify_btn.text = _tr("fm_modify")
+	_local_modify_btn.icon = _make_modify_icon()
+	_local_modify_btn.add_theme_constant_override("h_separation", 6)
+	_local_modify_btn.add_theme_font_size_override("font_size", 16)
+	_local_modify_btn.toggle_mode = true
+	_local_modify_btn.focus_mode = Control.FOCUS_NONE
+	_local_modify_btn.custom_minimum_size = Vector2(98, 38)
+	_local_modify_btn.toggled.connect(func(on: bool): _set_modify_mode("local", on))
+	list_hdr.add_child(_local_modify_btn)
 
 	_win_local_path_label = Label.new()
 	_win_local_path_label.text = "/sdcard"
@@ -2838,6 +3341,9 @@ func _build_library_page(parent: Control) -> Control:
 	_win_local_path_label.add_theme_font_size_override("font_size", 16)
 	_win_local_path_label.add_theme_color_override("font_color", Color(0.55, 0.78, 0.98))
 	list_hdr.add_child(_win_local_path_label)
+
+	page.add_child(_build_modify_action_bar("local"))
+	page.add_child(_build_clipboard_bar("local"))
 
 	var file_panel := PanelContainer.new()
 	file_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -2857,7 +3363,7 @@ func _build_library_page(parent: Control) -> Control:
 	_file_list.add_theme_constant_override("separation", 6)
 	_lib_scroll.add_child(_file_list)
 
-	return page
+	return cols
 
 func _build_win_local_browser_page(parent: Control) -> Control:
 	var cols := HBoxContainer.new()
@@ -2924,25 +3430,42 @@ func _build_win_local_browser_page(parent: Control) -> Control:
 	cols.add_child(right_col)
 
 	var list_hdr := HBoxContainer.new()
-	list_hdr.add_theme_constant_override("separation", 14)
+	list_hdr.add_theme_constant_override("separation", 6)
 	right_col.add_child(list_hdr)
-
-	var fl_lbl := Label.new()
-	_bind_tr(fl_lbl, "smb_file_list")
-	fl_lbl.add_theme_font_size_override("font_size", 18)
-	fl_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
-	list_hdr.add_child(fl_lbl)
 
 	_win_local_up_btn = Button.new()
 	_bind_tr(_win_local_up_btn, "smb_up")
 	_win_local_up_btn.icon = _make_folder_up_icon()
-	_win_local_up_btn.add_theme_constant_override("h_separation", 8)
-	_win_local_up_btn.custom_minimum_size = Vector2(106, 38)
+	_win_local_up_btn.add_theme_constant_override("h_separation", 6)
+	_win_local_up_btn.add_theme_font_size_override("font_size", 16)
+	_win_local_up_btn.custom_minimum_size = Vector2(84, 38)
 	_win_local_up_btn.disabled = true
 	_win_local_up_btn.pressed.connect(_win_local_go_up)
 	list_hdr.add_child(_win_local_up_btn)
 
 	list_hdr.add_child(_make_show_image_toggle())
+
+	_local_search_btn = Button.new()
+	_bind_tr(_local_search_btn, "fm_search")
+	_local_search_btn.icon = _make_search_icon()
+	_local_search_btn.add_theme_constant_override("h_separation", 6)
+	_local_search_btn.add_theme_font_size_override("font_size", 16)
+	_local_search_btn.custom_minimum_size = Vector2(96, 38)
+	_local_search_btn.pressed.connect(func(): _open_search_overlay("local"))
+	list_hdr.add_child(_local_search_btn)
+
+	list_hdr.add_child(_make_sort_menu_btn())
+
+	_local_modify_btn = Button.new()
+	_local_modify_btn.text = _tr("fm_modify")
+	_local_modify_btn.icon = _make_modify_icon()
+	_local_modify_btn.add_theme_constant_override("h_separation", 6)
+	_local_modify_btn.add_theme_font_size_override("font_size", 16)
+	_local_modify_btn.toggle_mode = true
+	_local_modify_btn.focus_mode = Control.FOCUS_NONE
+	_local_modify_btn.custom_minimum_size = Vector2(98, 38)
+	_local_modify_btn.toggled.connect(func(on: bool): _set_modify_mode("local", on))
+	list_hdr.add_child(_local_modify_btn)
 
 	_win_local_path_label = Label.new()
 	_win_local_path_label.text = ""
@@ -2951,6 +3474,9 @@ func _build_win_local_browser_page(parent: Control) -> Control:
 	_win_local_path_label.add_theme_font_size_override("font_size", 16)
 	_win_local_path_label.add_theme_color_override("font_color", Color(0.55, 0.78, 0.98))
 	list_hdr.add_child(_win_local_path_label)
+
+	right_col.add_child(_build_modify_action_bar("local"))
+	right_col.add_child(_build_clipboard_bar("local"))
 
 	var file_panel := PanelContainer.new()
 	file_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -3063,11 +3589,113 @@ func _restore_win_local_on_enter() -> void:
 			var saved_scroll := int(_win_local_scroll_positions.get(_current_win_local_key(), 0))
 			_schedule_win_local_scroll_restore(saved_scroll)
 	else:
+		if controller:
+			var vols := controller.get_android_storage_volumes()
+			if not vols.is_empty():
+				_on_android_usb_volumes_changed(vols)
 		if not _win_local_loaded_this_session:
-			_win_open_local_dir(_win_local_last_dir, true)
+			var start_dir := _win_local_last_dir
+			if start_dir.begins_with("usb://"):
+				start_dir = ""
+			_win_open_local_dir(start_dir, true)
 		else:
 			var saved_scroll := int(_win_local_scroll_positions.get(_current_win_local_key(), 0))
 			_schedule_win_local_scroll_restore(saved_scroll)
+
+func _on_android_usb_volumes_changed(volumes: Array) -> void:
+	if _is_windows_local_browser:
+		return
+	_android_storage_volumes = volumes.duplicate()
+	_render_android_storage_sidebar()
+	# If currently browsing a usb:// volume that was unplugged or ejected, smoothly return to Internal Storage
+	if _win_local_cur_dir.begins_with("usb://"):
+		var still_present := false
+		for v in _android_storage_volumes:
+			if v is Dictionary:
+				var rp := str(v.get("root_path", ""))
+				if not rp.is_empty() and (_win_local_cur_dir == rp or _win_local_cur_dir.begins_with(rp + "/")):
+					still_present = true
+					break
+		if not still_present:
+			_win_open_local_dir("", false)
+
+func _render_android_storage_sidebar() -> void:
+	if _android_storage_col == null or _android_storage_list == null:
+		return
+	var usb_count := 0
+	for v in _android_storage_volumes:
+		if v is Dictionary and bool(v.get("is_usb", false)):
+			usb_count += 1
+	_android_storage_col.visible = (usb_count > 0)
+	if _android_usb_btn:
+		_android_usb_btn.modulate = Color(0.55, 1.0, 0.78) if usb_count > 0 else Color.WHITE
+	for child in _android_storage_list.get_children():
+		child.queue_free()
+	if usb_count == 0:
+		return
+
+	var cur_lower := _win_local_cur_dir.to_lower()
+	for v in _android_storage_volumes:
+		if not (v is Dictionary):
+			continue
+		var d: Dictionary = v
+		var vol_id := str(d.get("id", ""))
+		var is_usb := bool(d.get("is_usb", false))
+		var needs_perm := bool(d.get("needs_permission", false))
+		var dev_id := int(d.get("device_id", 0))
+		var root_path := str(d.get("root_path", ""))
+		var fs_type := str(d.get("fs_type", ""))
+		var raw_lbl := str(d.get("label", ""))
+		var is_ro := bool(d.get("read_only", false))
+
+		var b := Button.new()
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.clip_text = true
+		b.custom_minimum_size = Vector2(0, 50)
+		b.add_theme_font_size_override("font_size", 15)
+		b.add_theme_constant_override("h_separation", 8)
+		b.icon = _make_usb_icon() if is_usb else _make_hdd_icon()
+		if not is_usb:
+			b.text = _tr("local_internal")
+		elif needs_perm:
+			b.text = "%s\n%s" % [raw_lbl, _tr("usb_grant_access")]
+		else:
+			b.text = "%s\n%s" % [raw_lbl, fs_type] if not fs_type.is_empty() else raw_lbl
+
+		var rp_lower := root_path.to_lower()
+		var is_active := false
+		if not needs_perm and not rp_lower.is_empty():
+			if not is_usb:
+				is_active = (not cur_lower.begins_with("usb://")) and (cur_lower.is_empty() or cur_lower == rp_lower or cur_lower.begins_with(rp_lower + "/"))
+			else:
+				is_active = (cur_lower == rp_lower or cur_lower.begins_with(rp_lower + "/"))
+		b.toggle_mode = not needs_perm
+		if not needs_perm:
+			b.button_pressed = is_active
+
+		if needs_perm:
+			b.pressed.connect(func():
+				if controller:
+					controller.request_usb_permission(dev_id)
+			)
+		else:
+			b.pressed.connect(func():
+				_record_current_win_local_scroll(true)
+				_win_open_local_dir(root_path, true)
+			)
+		_android_storage_list.add_child(b)
+
+		# Safe Eject button for user-space mounted USB OTG volumes
+		if is_usb and (not needs_perm) and is_ro and root_path.begins_with("usb://"):
+			var ej := Button.new()
+			ej.text = "⏏ " + _tr("usb_eject")
+			ej.custom_minimum_size = Vector2(0, 32)
+			ej.add_theme_font_size_override("font_size", 14)
+			ej.pressed.connect(func():
+				if controller:
+					controller.eject_usb_volume(vol_id)
+			)
+			_android_storage_list.add_child(ej)
 
 func _win_open_local_dir(dir_path: String, restore_scroll: bool = false) -> void:
 	if controller == null:
@@ -3106,16 +3734,26 @@ func _on_win_local_dir_received(result: Dictionary) -> void:
 
 	_win_local_cur_dir = str(result.get("dir", ""))
 	_win_local_parent_dir = str(result.get("parent", ""))
+	_local_dir_read_only = bool(result.get("read_only", false))
 	_win_local_loaded_this_session = true
-	_win_local_last_dir = _win_local_cur_dir
-	_save_win_local_state()
+	if not _win_local_cur_dir.begins_with("usb://"):
+		_win_local_last_dir = _win_local_cur_dir
+		_save_win_local_state()
 
 	if _win_local_path_label:
 		_win_local_path_label.text = str(result.get("display_dir", _win_local_cur_dir))
 	if _win_local_up_btn:
 		_win_local_up_btn.disabled = _win_local_parent_dir.is_empty()
+	if _local_modify_btn:
+		if _local_dir_read_only and _local_modify_mode:
+			_set_modify_mode("local", false)
+		_local_modify_btn.disabled = _local_dir_read_only
 	if _is_windows_local_browser:
 		_refresh_win_drive_list()
+	else:
+		_render_android_storage_sidebar()
+	_local_selected.clear()
+	_refresh_modify_ui("local")
 
 	var items: Array = result.get("items", [])
 	_win_local_last_items = items.duplicate()
@@ -3137,8 +3775,10 @@ func _render_win_local_file_list(items: Array, restore_target: int) -> void:
 
 	var win_video_entries: Array[Dictionary] = []
 	var cur_dir_snap := _win_local_cur_dir
+	var sorted_items := _sort_file_list_items(items)
 	var added_count := 0
-	for item in items:
+	var search_hit_ctrl: Control = null
+	for item in sorted_items:
 		if not (item is Dictionary):
 			continue
 		var d: Dictionary = item
@@ -3156,10 +3796,43 @@ func _render_win_local_file_list(items: Array, restore_target: int) -> void:
 		var row_btn := Button.new()
 		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		row_btn.clip_text = true
+		row_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row_btn.custom_minimum_size = Vector2(0, 50)
+
+		var target_p := item_file_path if not item_file_path.is_empty() else item_path
+		var sel_key := _norm_match_key(target_p if not target_p.is_empty() else item_uri)
+		var sel_desc := {
+			"name": item_name,
+			"path": item_path,
+			"file_path": item_file_path,
+			"uri": item_uri,
+			"is_dir": is_dir,
+		}
+		var cb: CheckBox = null
+		var row_host: Control = row_btn
+		if _local_modify_mode and not sel_key.is_empty():
+			var hbox := HBoxContainer.new()
+			hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			hbox.add_theme_constant_override("separation", 8)
+			cb = CheckBox.new()
+			cb.focus_mode = Control.FOCUS_NONE
+			cb.custom_minimum_size = Vector2(36, 50)
+			cb.button_pressed = _local_selected.has(sel_key)
+			cb.toggled.connect(func(checked: bool):
+				if checked:
+					_local_selected[sel_key] = sel_desc
+				else:
+					_local_selected.erase(sel_key)
+				_refresh_modify_ui("local")
+			)
+			hbox.add_child(cb)
+			hbox.add_child(row_btn)
+			row_host = hbox
+
 		if is_dir:
 			row_btn.text = "📁  %s" % item_name
 			row_btn.pressed.connect(func():
+				_clear_search_highlight()
 				_record_current_win_local_scroll(true)
 				_win_open_local_dir(item_path, false)
 			)
@@ -3172,26 +3845,34 @@ func _render_win_local_file_list(items: Array, restore_target: int) -> void:
 				"file_path": item_file_path,
 				"folder": item_folder,
 			})
-			var size_str := ("%.0f KB" % (float(size_bytes) / 1024.0)) if size_bytes < 1048576 else ("%.1f MB" % (float(size_bytes) / 1048576.0))
+			var size_str := _format_file_size(size_bytes)
 			row_btn.text = "%s  %s  (%s)" % ["🖼️" if is_img else "🎬", item_name, size_str]
 			var has_sub := (not is_img) and bool(d.get("has_sub", false))
+			row_btn.set_meta("has_sub_badge", has_sub)
 			if has_sub:
 				_attach_subtitle_badge(row_btn)
 			if not is_img:
-				var target_p := item_file_path if not item_file_path.is_empty() else item_uri
-				row_btn.set_meta("media_key", "local:" + target_p.strip_edges())
-				row_btn.set_meta("has_sub_badge", has_sub)
+				var media_p := item_file_path if not item_file_path.is_empty() else item_uri
+				row_btn.set_meta("media_key", "local:" + media_p.strip_edges())
 				_apply_last_played_highlight(row_btn)
-			row_btn.pressed.connect(func():
-				_record_current_win_local_scroll(true)
-				if controller:
-					controller.set_folder_playlist(win_video_entries, vid_idx)
-					controller.load_local_video(item_uri, item_name, item_file_path, item_folder)
-					_select_tab(0)
-			)
-		_file_list.add_child(row_btn)
+			if _apply_search_match_highlight(row_btn, "local", [item_file_path, item_path, item_uri, item_name]):
+				search_hit_ctrl = row_host
+			if cb != null:
+				row_btn.pressed.connect(func():
+					cb.button_pressed = not cb.button_pressed
+				)
+			else:
+				row_btn.pressed.connect(func():
+					_record_current_win_local_scroll(true)
+					if controller:
+						controller.set_folder_playlist(win_video_entries, vid_idx)
+						controller.load_local_video(item_uri, item_name, item_file_path, item_folder)
+						_select_tab(0)
+				)
+		_file_list.add_child(row_host)
 		added_count += 1
 
+	_refresh_modify_ui("local")
 	if added_count == 0:
 		_win_local_restoring_scroll = false
 		var empty := Label.new()
@@ -3200,7 +3881,12 @@ func _render_win_local_file_list(items: Array, restore_target: int) -> void:
 		_file_list.add_child(empty)
 		return
 
-	_schedule_win_local_scroll_restore(restore_target)
+	if search_hit_ctrl != null:
+		_win_local_restoring_scroll = false
+		_win_local_scroll_restore_frames = 0
+		_schedule_search_scroll(_lib_scroll, search_hit_ctrl)
+	else:
+		_schedule_win_local_scroll_restore(restore_target)
 
 func _build_stream_page(parent: Control) -> Control:
 	var page := VBoxContainer.new()
@@ -4200,11 +4886,14 @@ func _select_tab(index: int) -> void:
 	_close_history_dropdown()
 	_close_url_keyboard()
 	_close_smb_keyboard()
+	_close_smb_add_dialog()
 	_close_jf_keyboard()
 	_close_emby_keyboard()
 	_close_subtitle_picker()
 	_close_subtitle_color_picker()
 	_close_privacy_claim()
+	_close_search_overlay()
+	_close_confirm_delete()
 	for i in range(_pages.size()):
 		var is_active := (i == index)
 		_pages[i].visible = is_active
@@ -4229,7 +4918,9 @@ func handle_stick_scroll(hover_pos: Vector2, hovering_ui: bool, scroll_delta_px:
 			controller.webview_scroll(scroll_delta_px, wx, wy)
 		return
 	var target: ScrollContainer = null
-	if _sub_picker_panel and _sub_picker_panel.visible and _sub_picker_scroll:
+	if _search_panel and _search_panel.visible and _search_results_scroll:
+		target = _search_results_scroll
+	elif _sub_picker_panel and _sub_picker_panel.visible and _sub_picker_scroll:
 		target = _sub_picker_scroll
 	elif _privacy_panel and _privacy_panel.visible and _privacy_scroll:
 		target = _privacy_scroll
@@ -4348,6 +5039,46 @@ func _on_status_message(msg: String) -> void:
 func _on_environment_changed(passthrough_on: bool) -> void:
 	_passthrough_btn.set_pressed_no_signal(passthrough_on)
 	_passthrough_btn.text = _tr("passthrough_on") if passthrough_on else _tr("passthrough_off")
+	if _boundary_btn:
+		_boundary_btn.disabled = not passthrough_on
+		_boundary_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if passthrough_on else Color(0.55, 0.58, 0.64, 0.58)
+		if not passthrough_on:
+			_boundary_btn.set_pressed_no_signal(true)
+			_boundary_btn.text = _tr("boundary_on")
+			_close_boundary_warning()
+
+func _on_boundary_btn_pressed() -> void:
+	if controller == null or not controller.passthrough_enabled:
+		return
+	if controller.boundary_visible:
+		# Keep button visually ON until the user explicitly confirms the safety warning.
+		if _boundary_btn:
+			_boundary_btn.set_pressed_no_signal(true)
+			_boundary_btn.text = _tr("boundary_on")
+		_open_boundary_warning()
+	else:
+		controller.set_boundary_visible(true)
+
+func _open_boundary_warning() -> void:
+	if _boundary_warn_panel:
+		_boundary_warn_panel.visible = true
+
+func _close_boundary_warning() -> void:
+	if _boundary_warn_panel:
+		_boundary_warn_panel.visible = false
+
+func _confirm_boundary_off() -> void:
+	_close_boundary_warning()
+	if controller and controller.passthrough_enabled:
+		controller.set_boundary_visible(false)
+
+func _on_boundary_changed(boundary_on: bool, can_toggle: bool) -> void:
+	if _boundary_btn == null:
+		return
+	_boundary_btn.disabled = not can_toggle
+	_boundary_btn.modulate = Color(1.0, 1.0, 1.0, 1.0) if can_toggle else Color(0.55, 0.58, 0.64, 0.58)
+	_boundary_btn.set_pressed_no_signal(boundary_on)
+	_boundary_btn.text = _tr("boundary_on") if boundary_on else _tr("boundary_off")
 
 func _on_hand_tracking_changed(enabled: bool) -> void:
 	if _hand_tracking_btn:
@@ -4443,6 +5174,13 @@ func _on_settings_changed(proj: int, sub_mode: int, stereo: int, swap: bool) -> 
 		_dist_label.modulate = dist_tint
 	if _dist_val_label:
 		_dist_val_label.modulate = dist_tint
+	if _pos_y_slider:
+		_pos_y_slider.editable = is_flat
+		_pos_y_slider.modulate = row_tint
+	if _pos_y_label:
+		_pos_y_label.modulate = row_tint
+	if _pos_y_val_label:
+		_pos_y_val_label.modulate = row_tint
 
 func _update_dist_val_label(val: float) -> void:
 	if _dist_val_label:
@@ -4450,6 +5188,11 @@ func _update_dist_val_label(val: float) -> void:
 			_dist_val_label.text = "%.2fm" % val
 		else:
 			_dist_val_label.text = "%.1fm" % val
+
+func _update_screen_pos_y_label(angle_deg: float) -> void:
+	if _pos_y_val_label:
+		var deg_i := int(round(angle_deg))
+		_pos_y_val_label.text = "+%d°" % deg_i if deg_i > 0 else "%d°" % deg_i
 
 func _on_media_list_received(items: Array) -> void:
 	if _is_windows_local_browser:
@@ -5120,15 +5863,49 @@ func _apply_last_played_highlight(btn: Button) -> void:
 	var is_last := (not row_key.is_empty()) and (not last_key.is_empty()) and (row_key == last_key)
 	var has_sub := bool(btn.get_meta("has_sub_badge", false))
 	btn.set_meta("is_last_played_highlighted", is_last)
+	var prog_bg := btn.get_node_or_null("ResumeProgressBg") as ColorRect
 	if is_last:
 		var hl_styles := _get_last_played_row_styles(has_sub)
 		for st_name in hl_styles.keys():
 			btn.add_theme_stylebox_override(st_name, hl_styles[st_name])
 		btn.add_theme_color_override("font_color", Color(0.90, 0.98, 1.0))
 		btn.add_theme_color_override("font_hover_color", Color(1.0, 1.0, 1.0))
+		var ratio := controller.get_last_played_progress() if controller != null else 0.0
+		if ratio > 0.005:
+			if prog_bg == null:
+				prog_bg = ColorRect.new()
+				prog_bg.name = "ResumeProgressBg"
+				prog_bg.color = Color(0.05, 0.08, 0.14, 0.72)
+				prog_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				prog_bg.anchor_left = 0.0
+				prog_bg.anchor_right = 1.0
+				prog_bg.anchor_top = 1.0
+				prog_bg.anchor_bottom = 1.0
+				prog_bg.offset_left = 14.0
+				prog_bg.offset_right = -14.0
+				prog_bg.offset_top = -6.0
+				prog_bg.offset_bottom = -4.0
+				btn.add_child(prog_bg)
+				var fill := ColorRect.new()
+				fill.name = "ResumeProgressFill"
+				fill.color = Color(0.96, 0.22, 0.24, 0.98)
+				fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				fill.anchor_left = 0.0
+				fill.anchor_top = 0.0
+				fill.anchor_bottom = 1.0
+				prog_bg.add_child(fill)
+			prog_bg.visible = true
+			var fill_bar := prog_bg.get_node_or_null("ResumeProgressFill") as ColorRect
+			if fill_bar:
+				fill_bar.anchor_right = clampf(ratio, 0.02, 1.0)
+				fill_bar.offset_right = 0.0
+		elif prog_bg != null:
+			prog_bg.visible = false
 	else:
 		btn.remove_theme_color_override("font_color")
 		btn.remove_theme_color_override("font_hover_color")
+		if prog_bg != null:
+			prog_bg.visible = false
 		if has_sub and not _sub_row_styles.is_empty():
 			for st_name in _sub_row_styles.keys():
 				btn.add_theme_stylebox_override(st_name, _sub_row_styles[st_name])
@@ -5142,7 +5919,47 @@ func _refresh_all_last_played_highlights() -> void:
 			continue
 		for child in container.get_children():
 			if child is Button and child.has_meta("media_key"):
-				_apply_last_played_highlight(child as Button)
+				if not bool(child.get_meta("is_search_highlighted", false)):
+					_apply_last_played_highlight(child as Button)
+			elif child is HBoxContainer:
+				for sub in child.get_children():
+					if sub is Button and sub.has_meta("media_key"):
+						if not bool(sub.get_meta("is_search_highlighted", false)):
+							_apply_last_played_highlight(sub as Button)
+
+func _make_hide_ui_icon() -> ImageTexture:
+	var s := 28
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var cx := (s - 1) * 0.5
+	var cy := (s - 1) * 0.5
+	var eye_col := Color(0.66, 0.88, 1.0, 0.96)
+	var slash_col := Color(0.96, 0.98, 1.0, 1.0)
+	for y in range(s):
+		for x in range(s):
+			var dx := float(x) - cx
+			var dy := float(y) - cy
+			var slash_d := absf(dx - dy) * 0.7071
+			var in_slash_box := absf(dx) <= 9.5 and absf(dy) <= 9.5
+			var slash_a := clampf(1.65 - slash_d, 0.0, 1.0) if in_slash_box else 0.0
+			# Small cutout gap on upper-right side of slash for crisp separation
+			var gap := (dx - dy) > 0.8 and (dx - dy) < 3.4 and in_slash_box
+			var eye_a := 0.0
+			if not gap:
+				# Almond eye outline: y = +/- 6.8 * (1 - (dx/11.5)^2) for |dx| <= 11.5
+				var nx := dx / 11.5
+				if absf(nx) <= 1.02:
+					var curve_y := 6.8 * maxf(0.0, 1.0 - nx * nx)
+					var d_arc := minf(absf(dy - curve_y), absf(dy + curve_y))
+					eye_a = maxf(eye_a, clampf(1.55 - d_arc, 0.0, 1.0))
+				# Pupil circle
+				var p_dist := sqrt(dx * dx + dy * dy)
+				eye_a = maxf(eye_a, clampf(3.3 - p_dist, 0.0, 1.0))
+			if slash_a > 0.01:
+				img.set_pixel(x, y, Color(slash_col.r, slash_col.g, slash_col.b, slash_col.a * slash_a))
+			elif eye_a > 0.01:
+				img.set_pixel(x, y, Color(eye_col.r, eye_col.g, eye_col.b, eye_col.a * eye_a))
+	return ImageTexture.create_from_image(img)
 
 func _make_close_media_icon() -> ImageTexture:
 	var s := 28
@@ -5197,6 +6014,37 @@ func _make_recenter_icon() -> ImageTexture:
 				img.set_pixel(x, y, Color(col.r, col.g, col.b, col.a * a))
 	return ImageTexture.create_from_image(img)
 
+func _make_usb_icon() -> ImageTexture:
+	# Crisp 18x18 USB trident icon
+	var sz := 18
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var col := Color(0.86, 0.94, 1.0, 1.0)
+	var accent := Color(0.36, 0.88, 1.0, 1.0)
+	# Vertical stem (x=8..9, y=3..14)
+	for y in range(3, 14):
+		img.set_pixel(8, y, col)
+		img.set_pixel(9, y, col)
+	# Top arrowhead triangle
+	img.set_pixel(8, 1, accent); img.set_pixel(9, 1, accent)
+	for x in range(7, 11): img.set_pixel(x, 2, accent)
+	for x in range(6, 12): img.set_pixel(x, 3, accent)
+	# Bottom circle (plug base)
+	for y in range(13, 17):
+		for x in range(7, 11):
+			img.set_pixel(x, y, col)
+	# Left branch to circle (x=3..8, y=6..10)
+	img.set_pixel(7, 10, col); img.set_pixel(6, 9, col); img.set_pixel(5, 8, col); img.set_pixel(4, 7, col)
+	for y in range(5, 8):
+		for x in range(2, 5):
+			img.set_pixel(x, y, accent)
+	# Right branch to square (x=9..14, y=5..9)
+	img.set_pixel(10, 9, col); img.set_pixel(11, 8, col); img.set_pixel(12, 7, col); img.set_pixel(13, 6, col)
+	for y in range(4, 7):
+		for x in range(13, 16):
+			img.set_pixel(x, y, accent)
+	return ImageTexture.create_from_image(img)
+
 func _make_hdd_icon() -> ImageTexture:
 	var w := 20
 	var h := 16
@@ -5248,6 +6096,114 @@ func _make_folder_up_icon() -> ImageTexture:
 			img.set_pixel(x, y, fg)
 	# Soften bottom-left elbow corner by 1px for a clean rounded turn.
 	img.set_pixel(7, 16, Color(0, 0, 0, 0))
+	return ImageTexture.create_from_image(img)
+
+func _make_search_icon() -> ImageTexture:
+	var s := 18
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var fg := Color(0.86, 0.95, 1.0, 1.0)
+	var cx := 7.0
+	var cy := 7.0
+	var r := 5.0
+	for y in range(s):
+		for x in range(s):
+			var dx := float(x) - cx
+			var dy := float(y) - cy
+			var dist := sqrt(dx * dx + dy * dy)
+			var a := clampf(1.35 - absf(dist - r), 0.0, 1.0)
+			if x >= 10 and y >= 10 and x <= 16 and y <= 16:
+				var hd := absf(float(x - y)) * 0.7071
+				a = maxf(a, clampf(1.5 - hd, 0.0, 1.0))
+			if a > 0.01:
+				img.set_pixel(x, y, Color(fg.r, fg.g, fg.b, fg.a * a))
+	return ImageTexture.create_from_image(img)
+
+func _make_modify_icon() -> ImageTexture:
+	var s := 18
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var fg := Color(0.92, 0.96, 1.0, 1.0)
+	# Crisp diagonal pencil from bottom-left (2,15) to top-right (15,2)
+	for i in range(4, 15):
+		var px := i
+		var py := 17 - i
+		for dy in range(-1, 2):
+			for dx in range(-1, 2):
+				if abs(dx) + abs(dy) <= 1:
+					var xx := px + dx
+					var yy := py + dy
+					if xx >= 0 and xx < s and yy >= 0 and yy < s:
+						img.set_pixel(xx, yy, fg)
+	# Pencil tip triangle at bottom-left
+	img.set_pixel(2, 15, fg)
+	img.set_pixel(3, 15, fg)
+	img.set_pixel(2, 14, fg)
+	img.set_pixel(3, 14, fg)
+	return ImageTexture.create_from_image(img)
+
+func _make_sort_icon() -> ImageTexture:
+	var s := 18
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var fg := Color(0.88, 0.95, 1.0, 1.0)
+	# Left up-arrow (x center = 5)
+	for row in range(4):
+		var y := 2 + row
+		for x in range(5 - row, 6 + row):
+			img.set_pixel(x, y, fg)
+	for y in range(6, 16):
+		img.set_pixel(5, y, fg)
+		img.set_pixel(6, y, fg)
+	# Right down-arrow (x center = 12)
+	for y in range(2, 12):
+		img.set_pixel(11, y, fg)
+		img.set_pixel(12, y, fg)
+	for row in range(4):
+		var y := 15 - row
+		for x in range(12 - row, 13 + row):
+			img.set_pixel(x, y, fg)
+	return ImageTexture.create_from_image(img)
+
+func _make_images_icon() -> ImageTexture:
+	var s := 18
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var frame := Color(0.90, 0.96, 1.0, 1.0)
+	var mtn := Color(0.68, 0.90, 1.0, 0.96)
+	var sun := Color(1.0, 0.92, 0.56, 1.0)
+	# Rounded outer photo frame (x: 1..16, y: 2..15)
+	for y in range(2, 16):
+		for x in range(1, 17):
+			var corner := (x == 1 or x == 16) and (y == 2 or y == 15)
+			if corner:
+				continue
+			if x == 1 or x == 16 or y == 2 or y == 15:
+				img.set_pixel(x, y, frame)
+	# Sun dot near top-left inside frame (x: 4..5, y: 5..6)
+	for y in range(5, 7):
+		for x in range(4, 6):
+			img.set_pixel(x, y, sun)
+	# Mountain peaks rising from bottom edge y=14
+	for x in range(3, 15):
+		var h1 := maxi(0, 5 - abs(x - 7))
+		var h2 := maxi(0, 4 - abs(x - 12))
+		var peak_h := maxi(h1, h2)
+		for dy in range(peak_h):
+			img.set_pixel(x, 14 - dy, mtn)
+	return ImageTexture.create_from_image(img)
+
+func _make_plus_icon() -> ImageTexture:
+	var s := 18
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var fg := Color(0.88, 0.96, 1.0, 1.0)
+	for y in range(3, 15):
+		img.set_pixel(8, y, fg)
+		img.set_pixel(9, y, fg)
+	for x in range(3, 15):
+		img.set_pixel(x, 8, fg)
+		img.set_pixel(x, 9, fg)
 	return ImageTexture.create_from_image(img)
 
 func _load_web_url_history() -> void:
@@ -5433,11 +6389,15 @@ func _build_help_page(parent: Control) -> Control:
 	_help_key_map_box = _build_help_map_rows([
 		["kmap_space_k", "kmap_space_v"],
 		["kmap_lr_k", "kmap_lr_v"],
+		["kmap_ctrl_lr_k", "kmap_ctrl_lr_v"],
+		["kmap_ctrl_ud_k", "kmap_ctrl_ud_v"],
 		["kmap_prev_k", "kmap_prev_v"],
 		["kmap_next_k", "kmap_next_v"],
 		["kmap_ud_k", "kmap_ud_v"],
 		["kmap_home_k", "kmap_home_v"],
 		["kmap_esc_k", "kmap_esc_v"],
+		["kmap_enter_k", "kmap_enter_v"],
+		["kmap_f1_k", "kmap_f1_v"],
 		["kmap_r_k", "kmap_r_v"],
 		["kmap_h_k", "kmap_h_v"],
 		["kmap_p_k", "kmap_p_v"],
@@ -5614,11 +6574,14 @@ func _open_webview() -> void:
 	_close_history_dropdown()
 	_close_url_keyboard()
 	_close_smb_keyboard()
+	_close_smb_add_dialog()
 	_close_jf_keyboard()
 	_close_emby_keyboard()
 	_close_subtitle_picker()
 	_close_subtitle_color_picker()
 	_close_privacy_claim()
+	_close_search_overlay()
+	_close_confirm_delete()
 	_close_web_history_dropdown()
 	_close_web_keyboard()
 	if _main_panel_bg:
@@ -5787,6 +6750,8 @@ func _apply_language() -> void:
 
 	if _passthrough_btn:
 		_passthrough_btn.text = _tr("passthrough_on") if _passthrough_btn.button_pressed else _tr("passthrough_off")
+	if _boundary_btn:
+		_boundary_btn.text = _tr("boundary_on") if _boundary_btn.button_pressed else _tr("boundary_off")
 	if _hand_tracking_btn:
 		_hand_tracking_btn.text = _tr("hand_tracking_on") if _hand_tracking_btn.button_pressed else _tr("hand_tracking_off")
 	if _play_btn:
@@ -5813,6 +6778,8 @@ func _apply_language() -> void:
 		_smb_pass_input.placeholder_text = _tr("smb_optional")
 	if _smb_kb_title_label:
 		_smb_kb_title_label.text = _tr("editing_fmt", [_tr(_smb_kb_active_key).trim_suffix(":")])
+	if _smb_servers.is_empty():
+		_refresh_smb_prev_list()
 	if _jf_pass_input:
 		_jf_pass_input.placeholder_text = _tr("smb_optional")
 	if _jf_kb_title_label:
@@ -5854,3 +6821,1204 @@ func _apply_language() -> void:
 	_refresh_close_video_btn()
 	_refresh_history_ui()
 	_refresh_web_history_ui()
+	if _search_input:
+		_search_input.placeholder_text = _tr("fm_search_ph")
+	_refresh_sort_menu_buttons()
+	_refresh_modify_ui("local")
+	_refresh_modify_ui("smb")
+
+# ==============================================================================
+# FILE LIST TOOLBAR: SEARCH, SORT, MODIFY (DELETE / COPY / MOVE) & OVERLAYS
+# ==============================================================================
+
+func _make_sort_menu_btn() -> MenuButton:
+	var mb := MenuButton.new()
+	mb.text = _tr("fm_sort")
+	mb.icon = _make_sort_icon()
+	mb.flat = false
+	mb.switch_on_hover = false
+	mb.focus_mode = Control.FOCUS_NONE
+	mb.add_theme_constant_override("h_separation", 6)
+	mb.add_theme_font_size_override("font_size", 16)
+	mb.custom_minimum_size = Vector2(88, 38)
+	var popup := mb.get_popup()
+	popup.add_theme_font_size_override("font_size", 17)
+	popup.id_pressed.connect(_on_file_sort_selected)
+	_sort_menu_btns.append(mb)
+	_populate_sort_popup(mb)
+	return mb
+
+func _populate_sort_popup(mb: MenuButton) -> void:
+	if not is_instance_valid(mb):
+		return
+	mb.text = _tr("fm_sort")
+	var popup := mb.get_popup()
+	popup.clear()
+	for i in range(FILE_SORT_MODES.size()):
+		var mode: String = FILE_SORT_MODES[i]
+		popup.add_radio_check_item(_tr("fm_sort_" + mode), i)
+		popup.set_item_checked(i, mode == _file_sort_mode)
+
+func _refresh_sort_menu_buttons() -> void:
+	for mb in _sort_menu_btns:
+		if is_instance_valid(mb):
+			_populate_sort_popup(mb)
+
+func _on_file_sort_selected(id: int) -> void:
+	if id < 0 or id >= FILE_SORT_MODES.size():
+		return
+	var mode: String = FILE_SORT_MODES[id]
+	if _file_sort_mode == mode:
+		return
+	_file_sort_mode = mode
+	_refresh_sort_menu_buttons()
+	if controller:
+		controller.set_file_sort_mode(mode)
+	if _win_local_has_items:
+		_render_win_local_file_list(_win_local_last_items, 0)
+	if _smb_has_items:
+		_render_smb_file_list(_smb_last_items, 0)
+	if _dlna_has_items:
+		_render_dlna_file_list(_dlna_last_items, 0)
+
+func _sort_file_list_items(items: Array) -> Array:
+	var dirs: Array = []
+	var files: Array = []
+	for item in items:
+		if not (item is Dictionary):
+			continue
+		if bool(item.get("is_dir", false)):
+			dirs.append(item)
+		else:
+			files.append(item)
+
+	var mode := _file_sort_mode
+	var cmp_dirs := func(a: Dictionary, b: Dictionary) -> bool:
+		var na := str(a.get("name", "")).to_lower()
+		var nb := str(b.get("name", "")).to_lower()
+		if mode == "name_desc":
+			return na > nb
+		if mode == "date_desc":
+			var ma := int(a.get("mtime", 0))
+			var mb := int(b.get("mtime", 0))
+			return (ma > mb) if ma != mb else (na < nb)
+		if mode == "date_asc":
+			var ma := int(a.get("mtime", 0))
+			var mb := int(b.get("mtime", 0))
+			return (ma < mb) if ma != mb else (na < nb)
+		return na < nb
+
+	var cmp_files := func(a: Dictionary, b: Dictionary) -> bool:
+		var na := str(a.get("name", "")).to_lower()
+		var nb := str(b.get("name", "")).to_lower()
+		if mode == "name_desc":
+			return na > nb
+		if mode == "date_desc":
+			var ma := int(a.get("mtime", 0))
+			var mb := int(b.get("mtime", 0))
+			return (ma > mb) if ma != mb else (na < nb)
+		if mode == "date_asc":
+			var ma := int(a.get("mtime", 0))
+			var mb := int(b.get("mtime", 0))
+			return (ma < mb) if ma != mb else (na < nb)
+		if mode == "size_desc":
+			var sa := int(a.get("size", 0))
+			var sb := int(b.get("size", 0))
+			return (sa > sb) if sa != sb else (na < nb)
+		if mode == "size_asc":
+			var sa := int(a.get("size", 0))
+			var sb := int(b.get("size", 0))
+			return (sa < sb) if sa != sb else (na < nb)
+		return na < nb
+
+	dirs.sort_custom(cmp_dirs)
+	files.sort_custom(cmp_files)
+	var combined: Array = []
+	combined.append_array(dirs)
+	combined.append_array(files)
+	return combined
+
+func _format_file_size(size_bytes: int) -> String:
+	if size_bytes >= 1073741824:
+		return "%.2f GB" % (float(size_bytes) / 1073741824.0)
+	if size_bytes >= 1048576:
+		return "%.1f MB" % (float(size_bytes) / 1048576.0)
+	if size_bytes >= 1024:
+		return "%.0f KB" % (float(size_bytes) / 1024.0)
+	return "%d B" % maxi(0, size_bytes)
+
+func _norm_match_key(raw: String) -> String:
+	var s := raw.strip_edges().replace("\\", "/")
+	while s.length() > 3 and s.ends_with("/"):
+		s = s.left(s.length() - 1)
+	return s.to_lower()
+
+func _clear_search_highlight() -> void:
+	_search_highlight_source = ""
+	_search_highlight_key = ""
+	_search_scroll_target = null
+	_search_scroll_container = null
+	_search_scroll_frames = 0
+
+func _schedule_search_scroll(sc: ScrollContainer, target_ctrl: Control) -> void:
+	_search_scroll_container = sc
+	_search_scroll_target = target_ctrl
+	_search_scroll_frames = 4
+
+func _get_search_match_row_styles(with_sub_margin: bool) -> Dictionary:
+	var styles: Dictionary = {}
+	if theme == null:
+		return styles
+	for st_name in ["normal", "hover", "pressed", "focus"]:
+		var base := theme.get_stylebox(st_name, "Button")
+		if base is StyleBoxFlat:
+			var sb := base.duplicate() as StyleBoxFlat
+			if st_name == "normal":
+				sb.bg_color = Color(0.42, 0.30, 0.08, 0.98)
+				sb.border_color = Color(1.0, 0.82, 0.28, 1.0)
+			elif st_name == "hover" or st_name == "focus":
+				sb.bg_color = Color(0.52, 0.38, 0.12, 1.0)
+				sb.border_color = Color(1.0, 0.90, 0.45, 1.0)
+			else:
+				sb.bg_color = Color(0.48, 0.34, 0.10, 1.0)
+				sb.border_color = Color(1.0, 0.92, 0.55, 1.0)
+			sb.border_width_left = 5
+			sb.border_width_top = 2
+			sb.border_width_right = 2
+			sb.border_width_bottom = 2
+			if with_sub_margin:
+				sb.content_margin_right = 50.0
+			styles[st_name] = sb
+	return styles
+
+func _apply_search_match_highlight(btn: Button, source: String, candidates: Array) -> bool:
+	if btn == null or _search_highlight_source != source or _search_highlight_key.is_empty():
+		return false
+	var matched := false
+	for cand in candidates:
+		var ck := _norm_match_key(str(cand))
+		if not ck.is_empty() and ck == _search_highlight_key:
+			matched = true
+			break
+	if not matched:
+		return false
+	var has_sub := bool(btn.get_meta("has_sub_badge", false))
+	var styles := _get_search_match_row_styles(has_sub)
+	for st_name in styles.keys():
+		btn.add_theme_stylebox_override(st_name, styles[st_name])
+	btn.add_theme_color_override("font_color", Color(1.0, 0.97, 0.84))
+	btn.add_theme_color_override("font_hover_color", Color(1.0, 1.0, 0.92))
+	btn.set_meta("is_search_highlighted", true)
+	return true
+
+func _build_modify_action_bar(source: String) -> PanelContainer:
+	var bar := PanelContainer.new()
+	bar.visible = false
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.09, 0.14, 0.22, 0.96)
+	st.corner_radius_top_left = 8
+	st.corner_radius_top_right = 8
+	st.corner_radius_bottom_left = 8
+	st.corner_radius_bottom_right = 8
+	st.border_width_top = 1
+	st.border_width_bottom = 1
+	st.border_width_left = 1
+	st.border_width_right = 1
+	st.border_color = Color(0.35, 0.72, 1.0, 0.82)
+	st.content_margin_left = 10
+	st.content_margin_right = 10
+	st.content_margin_top = 5
+	st.content_margin_bottom = 5
+	bar.add_theme_stylebox_override("panel", st)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 8)
+	bar.add_child(hbox)
+
+	var sel_all_btn := Button.new()
+	sel_all_btn.text = _tr("fm_select_all")
+	sel_all_btn.focus_mode = Control.FOCUS_NONE
+	sel_all_btn.add_theme_font_size_override("font_size", 15)
+	sel_all_btn.custom_minimum_size = Vector2(108, 36)
+	sel_all_btn.pressed.connect(func(): _toggle_select_all(source))
+	hbox.add_child(sel_all_btn)
+
+	var sel_lbl := Label.new()
+	sel_lbl.text = _tr("fm_selected_n", [0])
+	sel_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sel_lbl.clip_text = true
+	sel_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	sel_lbl.add_theme_font_size_override("font_size", 15)
+	sel_lbl.add_theme_color_override("font_color", Color(0.76, 0.88, 1.0))
+	hbox.add_child(sel_lbl)
+
+	var copy_btn := Button.new()
+	_bind_tr(copy_btn, "fm_copy")
+	copy_btn.focus_mode = Control.FOCUS_NONE
+	copy_btn.add_theme_font_size_override("font_size", 15)
+	copy_btn.custom_minimum_size = Vector2(88, 36)
+	copy_btn.disabled = true
+	copy_btn.pressed.connect(func(): _start_clipboard_op(source, "copy"))
+	hbox.add_child(copy_btn)
+
+	var move_btn := Button.new()
+	_bind_tr(move_btn, "fm_move")
+	move_btn.focus_mode = Control.FOCUS_NONE
+	move_btn.add_theme_font_size_override("font_size", 15)
+	move_btn.custom_minimum_size = Vector2(88, 36)
+	move_btn.disabled = true
+	move_btn.pressed.connect(func(): _start_clipboard_op(source, "move"))
+	hbox.add_child(move_btn)
+
+	var del_btn := Button.new()
+	_bind_tr(del_btn, "fm_delete")
+	del_btn.focus_mode = Control.FOCUS_NONE
+	del_btn.add_theme_font_size_override("font_size", 15)
+	del_btn.custom_minimum_size = Vector2(92, 36)
+	del_btn.disabled = true
+	_style_danger_button(del_btn)
+	del_btn.pressed.connect(func(): _open_confirm_delete(source))
+	hbox.add_child(del_btn)
+
+	var done_btn := Button.new()
+	_bind_tr(done_btn, "fm_done")
+	done_btn.focus_mode = Control.FOCUS_NONE
+	done_btn.add_theme_font_size_override("font_size", 15)
+	done_btn.custom_minimum_size = Vector2(80, 36)
+	done_btn.pressed.connect(func(): _set_modify_mode(source, false))
+	hbox.add_child(done_btn)
+
+	if source == "local":
+		_local_modify_bar = bar
+		_local_sel_all_btn = sel_all_btn
+		_local_sel_lbl = sel_lbl
+		_local_copy_btn = copy_btn
+		_local_move_btn = move_btn
+		_local_del_btn = del_btn
+	else:
+		_smb_modify_bar = bar
+		_smb_sel_all_btn = sel_all_btn
+		_smb_sel_lbl = sel_lbl
+		_smb_copy_btn = copy_btn
+		_smb_move_btn = move_btn
+		_smb_del_btn = del_btn
+	return bar
+
+func _build_clipboard_bar(source: String) -> PanelContainer:
+	var bar := PanelContainer.new()
+	bar.visible = false
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.10, 0.21, 0.28, 0.98)
+	st.corner_radius_top_left = 8
+	st.corner_radius_top_right = 8
+	st.corner_radius_bottom_left = 8
+	st.corner_radius_bottom_right = 8
+	st.border_width_top = 1
+	st.border_width_bottom = 1
+	st.border_width_left = 1
+	st.border_width_right = 1
+	st.border_color = Color(0.38, 0.86, 1.0, 0.92)
+	st.content_margin_left = 10
+	st.content_margin_right = 10
+	st.content_margin_top = 5
+	st.content_margin_bottom = 5
+	bar.add_theme_stylebox_override("panel", st)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 10)
+	bar.add_child(hbox)
+
+	var clip_lbl := Label.new()
+	clip_lbl.text = ""
+	clip_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	clip_lbl.clip_text = true
+	clip_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	clip_lbl.add_theme_font_size_override("font_size", 15)
+	clip_lbl.add_theme_color_override("font_color", Color(0.86, 0.96, 1.0))
+	hbox.add_child(clip_lbl)
+
+	var paste_btn := Button.new()
+	_bind_tr(paste_btn, "fm_paste_here")
+	paste_btn.focus_mode = Control.FOCUS_NONE
+	paste_btn.add_theme_font_size_override("font_size", 15)
+	paste_btn.custom_minimum_size = Vector2(124, 36)
+	var pst_norm := StyleBoxFlat.new()
+	pst_norm.bg_color = Color(0.14, 0.44, 0.34, 0.96)
+	pst_norm.corner_radius_top_left = 8
+	pst_norm.corner_radius_top_right = 8
+	pst_norm.corner_radius_bottom_left = 8
+	pst_norm.corner_radius_bottom_right = 8
+	pst_norm.border_width_top = 1
+	pst_norm.border_width_bottom = 1
+	pst_norm.border_width_left = 1
+	pst_norm.border_width_right = 1
+	pst_norm.border_color = Color(0.40, 0.92, 0.72, 0.92)
+	pst_norm.content_margin_left = 12
+	pst_norm.content_margin_right = 12
+	pst_norm.content_margin_top = 6
+	pst_norm.content_margin_bottom = 6
+	var pst_hov := pst_norm.duplicate() as StyleBoxFlat
+	pst_hov.bg_color = Color(0.18, 0.56, 0.44, 1.0)
+	paste_btn.add_theme_stylebox_override("normal", pst_norm)
+	paste_btn.add_theme_stylebox_override("hover", pst_hov)
+	paste_btn.add_theme_stylebox_override("pressed", pst_hov)
+	paste_btn.pressed.connect(func(): _execute_clipboard_paste(source))
+	hbox.add_child(paste_btn)
+
+	var cancel_btn := Button.new()
+	_bind_tr(cancel_btn, "fm_cancel")
+	cancel_btn.focus_mode = Control.FOCUS_NONE
+	cancel_btn.add_theme_font_size_override("font_size", 15)
+	cancel_btn.custom_minimum_size = Vector2(88, 36)
+	cancel_btn.pressed.connect(_clear_clipboard)
+	hbox.add_child(cancel_btn)
+
+	if source == "local":
+		_local_clip_bar = bar
+		_local_clip_lbl = clip_lbl
+		_local_paste_btn = paste_btn
+	else:
+		_smb_clip_bar = bar
+		_smb_clip_lbl = clip_lbl
+		_smb_paste_btn = paste_btn
+	return bar
+
+func _style_danger_button(btn: Button) -> void:
+	var norm := StyleBoxFlat.new()
+	norm.bg_color = Color(0.48, 0.14, 0.16, 0.96)
+	norm.corner_radius_top_left = 8
+	norm.corner_radius_top_right = 8
+	norm.corner_radius_bottom_left = 8
+	norm.corner_radius_bottom_right = 8
+	norm.border_width_top = 1
+	norm.border_width_bottom = 1
+	norm.border_width_left = 1
+	norm.border_width_right = 1
+	norm.border_color = Color(0.96, 0.42, 0.44, 0.92)
+	norm.content_margin_left = 12
+	norm.content_margin_right = 12
+	norm.content_margin_top = 6
+	norm.content_margin_bottom = 6
+	var hov := norm.duplicate() as StyleBoxFlat
+	hov.bg_color = Color(0.62, 0.18, 0.20, 1.0)
+	var dis := norm.duplicate() as StyleBoxFlat
+	dis.bg_color = Color(0.22, 0.14, 0.16, 0.55)
+	dis.border_color = Color(0.42, 0.24, 0.26, 0.45)
+	btn.add_theme_stylebox_override("normal", norm)
+	btn.add_theme_stylebox_override("hover", hov)
+	btn.add_theme_stylebox_override("pressed", hov)
+	btn.add_theme_stylebox_override("disabled", dis)
+
+func _set_modify_mode(source: String, enabled: bool) -> void:
+	if source == "local":
+		_local_modify_mode = enabled
+		if not enabled:
+			_local_selected.clear()
+		if _local_modify_btn:
+			_local_modify_btn.set_pressed_no_signal(enabled)
+		_refresh_modify_ui("local")
+		if _win_local_has_items:
+			var sc_y := _lib_scroll.scroll_vertical if _lib_scroll else 0
+			_render_win_local_file_list(_win_local_last_items, sc_y)
+	elif source == "smb":
+		if enabled and _smb_cur_share.is_empty():
+			enabled = false
+		_smb_modify_mode = enabled
+		if not enabled:
+			_smb_selected.clear()
+		if _smb_modify_btn:
+			_smb_modify_btn.set_pressed_no_signal(enabled)
+		_refresh_modify_ui("smb")
+		if _smb_has_items:
+			var sc_y := _smb_file_scroll.scroll_vertical if _smb_file_scroll else 0
+			_render_smb_file_list(_smb_last_items, sc_y)
+
+func _get_selectable_items(source: String) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if source == "local":
+		for item in _win_local_last_items:
+			if not (item is Dictionary):
+				continue
+			var d: Dictionary = item
+			var nm := str(d.get("name", ""))
+			var is_dir := bool(d.get("is_dir", false))
+			var is_img := (not is_dir) and (bool(d.get("is_image", false)) or PlayerController.is_image_path(nm))
+			if is_img and not _show_images:
+				continue
+			var p := str(d.get("path", ""))
+			var fp := str(d.get("file_path", p))
+			var uri := str(d.get("uri", p))
+			var target_p := fp if not fp.is_empty() else p
+			var key := _norm_match_key(target_p if not target_p.is_empty() else uri)
+			if not key.is_empty():
+				out.append({
+					"key": key,
+					"desc": { "name": nm, "path": p, "file_path": fp, "uri": uri, "is_dir": is_dir },
+				})
+	elif source == "smb" and not _smb_cur_share.is_empty():
+		for item in _smb_last_items:
+			if not (item is Dictionary):
+				continue
+			var d: Dictionary = item
+			var nm := str(d.get("name", ""))
+			var is_dir := bool(d.get("is_dir", false))
+			var is_img := (not is_dir) and (bool(d.get("is_image", false)) or PlayerController.is_image_path(nm))
+			if is_img and not _show_images:
+				continue
+			var sh := str(d.get("share", _smb_cur_share))
+			var p := str(d.get("path", ""))
+			if p.is_empty():
+				continue
+			var key := _norm_match_key(sh + "/" + p)
+			out.append({
+				"key": key,
+				"desc": { "name": nm, "share": sh, "path": p, "is_dir": is_dir },
+			})
+	return out
+
+func _toggle_select_all(source: String) -> void:
+	var selectable := _get_selectable_items(source)
+	var sel_dict: Dictionary = _local_selected if source == "local" else _smb_selected
+	var all_selected := (not selectable.is_empty()) and (sel_dict.size() >= selectable.size())
+	sel_dict.clear()
+	if not all_selected:
+		for entry in selectable:
+			sel_dict[str(entry["key"])] = entry["desc"]
+	_refresh_modify_ui(source)
+	if source == "local" and _win_local_has_items:
+		var sc_y := _lib_scroll.scroll_vertical if _lib_scroll else 0
+		_render_win_local_file_list(_win_local_last_items, sc_y)
+	elif source == "smb" and _smb_has_items:
+		var sc_y := _smb_file_scroll.scroll_vertical if _smb_file_scroll else 0
+		_render_smb_file_list(_smb_last_items, sc_y)
+
+func _refresh_modify_ui(source: String) -> void:
+	if source == "local":
+		if _local_modify_btn:
+			_local_modify_btn.text = _tr("fm_done") if _local_modify_mode else _tr("fm_modify")
+		if _local_modify_bar:
+			_local_modify_bar.visible = _local_modify_mode
+		var cnt := _local_selected.size()
+		var total := _get_selectable_items("local").size()
+		if _local_sel_lbl:
+			_local_sel_lbl.text = _tr("fm_selected_n", [cnt])
+		if _local_sel_all_btn:
+			_local_sel_all_btn.text = _tr("fm_clear_sel") if (total > 0 and cnt >= total) else _tr("fm_select_all")
+			_local_sel_all_btn.disabled = (total == 0 or _fm_op_busy)
+		var no_act := (cnt == 0 or _fm_op_busy)
+		if _local_copy_btn:
+			_local_copy_btn.disabled = no_act
+		if _local_move_btn:
+			_local_move_btn.disabled = no_act
+		if _local_del_btn:
+			_local_del_btn.disabled = no_act
+		var has_clip := (_fm_clip_source == "local" and not _fm_clip_items.is_empty())
+		if _local_clip_bar:
+			_local_clip_bar.visible = has_clip
+		if has_clip and _local_clip_lbl:
+			var ckey := "fm_clip_move" if _fm_clip_op == "move" else "fm_clip_copy"
+			_local_clip_lbl.text = _tr(ckey, [_fm_clip_items.size()])
+		if _local_paste_btn:
+			_local_paste_btn.disabled = (_fm_op_busy or _win_local_cur_dir.is_empty())
+	elif source == "smb":
+		if _smb_modify_btn:
+			_smb_modify_btn.text = _tr("fm_done") if _smb_modify_mode else _tr("fm_modify")
+		if _smb_modify_bar:
+			_smb_modify_bar.visible = (_smb_modify_mode and not _smb_cur_share.is_empty())
+		var cnt := _smb_selected.size()
+		var total := _get_selectable_items("smb").size()
+		if _smb_sel_lbl:
+			_smb_sel_lbl.text = _tr("fm_selected_n", [cnt])
+		if _smb_sel_all_btn:
+			_smb_sel_all_btn.text = _tr("fm_clear_sel") if (total > 0 and cnt >= total) else _tr("fm_select_all")
+			_smb_sel_all_btn.disabled = (total == 0 or _fm_op_busy)
+		var no_act := (cnt == 0 or _fm_op_busy)
+		if _smb_copy_btn:
+			_smb_copy_btn.disabled = no_act
+		if _smb_move_btn:
+			_smb_move_btn.disabled = no_act
+		if _smb_del_btn:
+			_smb_del_btn.disabled = no_act
+		var has_clip := (_fm_clip_source == "smb" and not _fm_clip_items.is_empty())
+		if _smb_clip_bar:
+			_smb_clip_bar.visible = has_clip
+		if has_clip and _smb_clip_lbl:
+			var ckey := "fm_clip_move" if _fm_clip_op == "move" else "fm_clip_copy"
+			_smb_clip_lbl.text = _tr(ckey, [_fm_clip_items.size()])
+		if _smb_paste_btn:
+			_smb_paste_btn.disabled = (_fm_op_busy or _smb_cur_share.is_empty())
+
+func _start_clipboard_op(source: String, op: String) -> void:
+	var sel_dict: Dictionary = _local_selected if source == "local" else _smb_selected
+	if sel_dict.is_empty():
+		return
+	_fm_clip_source = source
+	_fm_clip_op = op
+	_fm_clip_items = sel_dict.values().duplicate(true)
+	if source == "smb":
+		_fm_clip_smb_server = _smb_cur_host if not _smb_cur_host.is_empty() else _smb_cur_server
+		_fm_clip_smb_user = _smb_cur_user
+		_fm_clip_smb_pass = _smb_cur_pass
+	# Exit Modify mode so the user can browse freely to the destination folder and click Paste Here.
+	_set_modify_mode(source, false)
+	_refresh_modify_ui("local")
+	_refresh_modify_ui("smb")
+
+func _clear_clipboard() -> void:
+	_fm_clip_source = ""
+	_fm_clip_op = ""
+	_fm_clip_items.clear()
+	_refresh_modify_ui("local")
+	_refresh_modify_ui("smb")
+
+func _execute_clipboard_paste(source: String) -> void:
+	if _fm_op_busy or controller == null or _fm_clip_source != source or _fm_clip_items.is_empty():
+		return
+	var op := _fm_clip_op
+	var items := _fm_clip_items.duplicate(true)
+	_fm_op_busy = true
+	_refresh_modify_ui(source)
+	var work_key := "fm_working_move" if op == "move" else "fm_working_copy"
+	if _status_label:
+		_has_custom_status = true
+		_status_label.text = _tr(work_key, [items.size()])
+	if source == "local":
+		controller.run_local_file_op(op, items, _win_local_cur_dir)
+	elif source == "smb":
+		var srv := _smb_cur_host if not _smb_cur_host.is_empty() else _fm_clip_smb_server
+		var usr := _smb_cur_user if not _smb_cur_server.is_empty() else _fm_clip_smb_user
+		var pwd := _smb_cur_pass if not _smb_cur_server.is_empty() else _fm_clip_smb_pass
+		controller.run_smb_file_op(op, srv, usr, pwd, items, _smb_cur_share, _smb_cur_path)
+
+func _open_confirm_delete(source: String) -> void:
+	var sel_dict: Dictionary = _local_selected if source == "local" else _smb_selected
+	if sel_dict.is_empty() or _confirm_del_panel == null:
+		return
+	_confirm_del_source = source
+	_confirm_del_items = sel_dict.values().duplicate(true)
+	if _confirm_del_title:
+		_confirm_del_title.text = _tr("fm_confirm_del_title")
+	if _confirm_del_msg:
+		_confirm_del_msg.text = _tr("fm_confirm_del_msg", [_confirm_del_items.size()])
+	if _confirm_del_preview:
+		var lines: Array[String] = []
+		var max_show := mini(5, _confirm_del_items.size())
+		for i in range(max_show):
+			var it: Dictionary = _confirm_del_items[i]
+			var prefix := "📁 " if bool(it.get("is_dir", false)) else "📄 "
+			lines.append(prefix + str(it.get("name", "")))
+		if _confirm_del_items.size() > max_show:
+			lines.append("… +%d" % (_confirm_del_items.size() - max_show))
+		_confirm_del_preview.text = "\n".join(lines)
+	_confirm_del_panel.visible = true
+
+func _close_confirm_delete() -> void:
+	if _confirm_del_panel:
+		_confirm_del_panel.visible = false
+	_confirm_del_source = ""
+	_confirm_del_items.clear()
+
+func _execute_confirmed_delete() -> void:
+	if _fm_op_busy or controller == null or _confirm_del_items.is_empty():
+		_close_confirm_delete()
+		return
+	var source := _confirm_del_source
+	var items := _confirm_del_items.duplicate(true)
+	_close_confirm_delete()
+	_fm_op_busy = true
+	_refresh_modify_ui(source)
+	if _status_label:
+		_has_custom_status = true
+		_status_label.text = _tr("fm_working_delete", [items.size()])
+	if source == "local":
+		controller.run_local_file_op("delete", items, "")
+	elif source == "smb":
+		var srv := _smb_cur_host if not _smb_cur_host.is_empty() else _smb_cur_server
+		controller.run_smb_file_op("delete", srv, _smb_cur_user, _smb_cur_pass, items, _smb_cur_share, _smb_cur_path)
+
+func _on_file_op_completed(result: Dictionary) -> void:
+	_fm_op_busy = false
+	var op := str(result.get("op", ""))
+	var source := str(result.get("source", ""))
+	var ok := bool(result.get("ok", false))
+	var count := int(result.get("count", 0))
+	var err := str(result.get("error", ""))
+	if ok:
+		if source == "local":
+			_local_selected.clear()
+		elif source == "smb":
+			_smb_selected.clear()
+		if op == "copy" or op == "move":
+			_fm_clip_source = ""
+			_fm_clip_op = ""
+			_fm_clip_items.clear()
+		var done_key := "fm_done_" + op
+		var msg := _tr(done_key, [count])
+		if not err.is_empty():
+			msg += " (%s)" % err
+		if _status_label:
+			_has_custom_status = true
+			_status_label.text = msg
+	else:
+		if _status_label:
+			_has_custom_status = true
+			_status_label.text = "Error: " + (err if not err.is_empty() else "File operation failed")
+		if bool(result.get("needs_all_files_permission", false)) and controller:
+			controller.request_all_files_permission()
+	_refresh_modify_ui("local")
+	_refresh_modify_ui("smb")
+	# Reload active directory so list matches disk/share state immediately.
+	if source == "local" and not _win_local_cur_dir.is_empty():
+		_win_open_local_dir(_win_local_cur_dir, true)
+	elif source == "smb":
+		var srv := _smb_cur_host if not _smb_cur_host.is_empty() else _smb_cur_server
+		if not srv.is_empty():
+			_smb_connect(srv, _smb_cur_user, _smb_cur_pass, _smb_cur_share, _smb_cur_path, true)
+
+func _build_file_manager_overlays() -> void:
+	# --- 1. Root-Level Search Overlay ---
+	_search_panel = PanelContainer.new()
+	_search_panel.visible = false
+	_search_panel.z_index = 10
+	_search_panel.anchor_left = 0.06
+	_search_panel.anchor_right = 0.94
+	_search_panel.anchor_top = 0.05
+	_search_panel.anchor_bottom = 0.95
+	var sp_style := StyleBoxFlat.new()
+	sp_style.bg_color = Color(0.065, 0.095, 0.145, 0.99)
+	sp_style.corner_radius_top_left = 14
+	sp_style.corner_radius_top_right = 14
+	sp_style.corner_radius_bottom_left = 14
+	sp_style.corner_radius_bottom_right = 14
+	sp_style.border_width_top = 2
+	sp_style.border_width_bottom = 2
+	sp_style.border_width_left = 2
+	sp_style.border_width_right = 2
+	sp_style.border_color = Color(0.38, 0.78, 1.0, 0.92)
+	sp_style.content_margin_left = 18
+	sp_style.content_margin_right = 18
+	sp_style.content_margin_top = 14
+	sp_style.content_margin_bottom = 14
+	_search_panel.add_theme_stylebox_override("panel", sp_style)
+	add_child(_search_panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	_search_panel.add_child(vbox)
+
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 12)
+	vbox.add_child(hdr)
+
+	_search_title_lbl = Label.new()
+	_bind_tr(_search_title_lbl, "fm_search_title")
+	_search_title_lbl.add_theme_font_size_override("font_size", 22)
+	_search_title_lbl.add_theme_color_override("font_color", Color(0.50, 0.85, 1.0))
+	hdr.add_child(_search_title_lbl)
+
+	_search_scope_lbl = Label.new()
+	_search_scope_lbl.text = ""
+	_search_scope_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_search_scope_lbl.clip_text = true
+	_search_scope_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_search_scope_lbl.add_theme_font_size_override("font_size", 16)
+	_search_scope_lbl.add_theme_color_override("font_color", Color(0.68, 0.78, 0.90))
+	hdr.add_child(_search_scope_lbl)
+
+	var close_btn := Button.new()
+	_bind_tr(close_btn, "close")
+	close_btn.focus_mode = Control.FOCUS_NONE
+	close_btn.custom_minimum_size = Vector2(96, 40)
+	close_btn.pressed.connect(_close_search_overlay)
+	hdr.add_child(close_btn)
+
+	# Query input bar
+	var q_row := HBoxContainer.new()
+	q_row.add_theme_constant_override("separation", 8)
+	vbox.add_child(q_row)
+
+	_search_input = LineEdit.new()
+	_search_input.placeholder_text = _tr("fm_search_ph")
+	_search_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_search_input.custom_minimum_size = Vector2(0, 46)
+	_search_input.text_submitted.connect(func(_txt: String): _execute_file_search())
+	_search_input.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed:
+			_set_search_keyboard_visible(true)
+	)
+	q_row.add_child(_search_input)
+
+	_search_kb_toggle_btn = Button.new()
+	_search_kb_toggle_btn.icon = _make_keyboard_icon()
+	_search_kb_toggle_btn.toggle_mode = true
+	_search_kb_toggle_btn.focus_mode = Control.FOCUS_NONE
+	_search_kb_toggle_btn.custom_minimum_size = Vector2(54, 46)
+	_search_kb_toggle_btn.toggled.connect(func(on: bool): _set_search_keyboard_visible(on))
+	q_row.add_child(_search_kb_toggle_btn)
+
+	var q_clear := Button.new()
+	_bind_tr(q_clear, "clear")
+	q_clear.focus_mode = Control.FOCUS_NONE
+	q_clear.custom_minimum_size = Vector2(82, 46)
+	q_clear.pressed.connect(func():
+		if _search_input:
+			_search_input.text = ""
+			_search_input.grab_focus()
+	)
+	q_row.add_child(q_clear)
+
+	_search_go_btn = Button.new()
+	_bind_tr(_search_go_btn, "fm_search")
+	_search_go_btn.icon = _make_search_icon()
+	_search_go_btn.add_theme_constant_override("h_separation", 6)
+	_search_go_btn.focus_mode = Control.FOCUS_NONE
+	_search_go_btn.custom_minimum_size = Vector2(124, 46)
+	_search_go_btn.pressed.connect(_execute_file_search)
+	q_row.add_child(_search_go_btn)
+
+	_search_status_lbl = Label.new()
+	_search_status_lbl.text = _tr("fm_search_hint")
+	_search_status_lbl.add_theme_font_size_override("font_size", 16)
+	_search_status_lbl.add_theme_color_override("font_color", Color(0.72, 0.84, 0.96))
+	vbox.add_child(_search_status_lbl)
+
+	# Results area
+	var res_box := PanelContainer.new()
+	res_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var rb_style := StyleBoxFlat.new()
+	rb_style.bg_color = Color(0.05, 0.08, 0.12, 0.96)
+	rb_style.corner_radius_top_left = 10
+	rb_style.corner_radius_top_right = 10
+	rb_style.corner_radius_bottom_left = 10
+	rb_style.corner_radius_bottom_right = 10
+	rb_style.border_width_top = 1
+	rb_style.border_width_bottom = 1
+	rb_style.border_width_left = 1
+	rb_style.border_width_right = 1
+	rb_style.border_color = Color(0.28, 0.42, 0.58, 0.85)
+	rb_style.content_margin_left = 10
+	rb_style.content_margin_right = 10
+	rb_style.content_margin_top = 8
+	rb_style.content_margin_bottom = 8
+	res_box.add_theme_stylebox_override("panel", rb_style)
+	vbox.add_child(res_box)
+
+	_search_results_scroll = ScrollContainer.new()
+	_search_results_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_search_results_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_search_results_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	res_box.add_child(_search_results_scroll)
+
+	_search_results_list = VBoxContainer.new()
+	_search_results_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_search_results_list.add_theme_constant_override("separation", 6)
+	_search_results_scroll.add_child(_search_results_list)
+
+	# Compact on-screen VR keyboard inside Search overlay
+	_search_kb_panel = PanelContainer.new()
+	_search_kb_panel.visible = false
+	var skb_style := StyleBoxFlat.new()
+	skb_style.bg_color = Color(0.08, 0.11, 0.17, 0.98)
+	skb_style.corner_radius_top_left = 10
+	skb_style.corner_radius_top_right = 10
+	skb_style.corner_radius_bottom_left = 10
+	skb_style.corner_radius_bottom_right = 10
+	skb_style.border_width_top = 1
+	skb_style.border_width_bottom = 1
+	skb_style.border_width_left = 1
+	skb_style.border_width_right = 1
+	skb_style.border_color = Color(0.32, 0.68, 0.96, 0.82)
+	skb_style.content_margin_left = 8
+	skb_style.content_margin_right = 8
+	skb_style.content_margin_top = 6
+	skb_style.content_margin_bottom = 6
+	_search_kb_panel.add_theme_stylebox_override("panel", skb_style)
+	vbox.add_child(_search_kb_panel)
+
+	var kb_vbox := VBoxContainer.new()
+	kb_vbox.add_theme_constant_override("separation", 5)
+	_search_kb_panel.add_child(kb_vbox)
+
+	var s_rows := [
+		["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "_"],
+		["q", "w", "e", "r", "t", "y", "u", "i", "o", "p", ".", "⌫"],
+		["a", "s", "d", "f", "g", "h", "j", "k", "l", " ", "⏎"],
+		["SHIFT", "z", "x", "c", "v", "b", "n", "m", "(", ")", "Hide"]
+	]
+	for r in s_rows:
+		var hbox := HBoxContainer.new()
+		hbox.add_theme_constant_override("separation", 5)
+		kb_vbox.add_child(hbox)
+		for key_label in r:
+			var kb := Button.new()
+			kb.text = "Space" if key_label == " " else key_label
+			kb.focus_mode = Control.FOCUS_NONE
+			kb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			kb.custom_minimum_size = Vector2(0, 42)
+			if key_label == "SHIFT":
+				kb.toggle_mode = true
+				kb.toggled.connect(func(on: bool):
+					for lb in _search_kb_letter_btns:
+						lb.text = lb.text.to_upper() if on else lb.text.to_lower()
+				)
+			elif key_label == "⌫":
+				kb.pressed.connect(func():
+					if _search_input:
+						_delete_char_left_of_caret(_search_input)
+				)
+			elif key_label == "⏎":
+				kb.pressed.connect(_execute_file_search)
+			elif key_label == "Hide":
+				kb.pressed.connect(func(): _set_search_keyboard_visible(false))
+			elif key_label == " ":
+				kb.pressed.connect(func():
+					if _search_input:
+						_search_input.grab_focus()
+						_search_input.insert_text_at_caret(" ")
+				)
+			else:
+				if key_label.length() == 1 and key_label >= "a" and key_label <= "z":
+					_search_kb_letter_btns.append(kb)
+				kb.pressed.connect(func():
+					if _search_input:
+						_search_input.grab_focus()
+						_search_input.insert_text_at_caret(kb.text)
+				)
+			hbox.add_child(kb)
+
+	# --- 2. Root-Level Confirm Delete Dialog ---
+	_confirm_del_panel = PanelContainer.new()
+	_confirm_del_panel.visible = false
+	_confirm_del_panel.z_index = 12
+	_confirm_del_panel.anchor_left = 0.22
+	_confirm_del_panel.anchor_right = 0.78
+	_confirm_del_panel.anchor_top = 0.22
+	_confirm_del_panel.anchor_bottom = 0.78
+	var cd_style := StyleBoxFlat.new()
+	cd_style.bg_color = Color(0.08, 0.09, 0.13, 0.99)
+	cd_style.corner_radius_top_left = 14
+	cd_style.corner_radius_top_right = 14
+	cd_style.corner_radius_bottom_left = 14
+	cd_style.corner_radius_bottom_right = 14
+	cd_style.border_width_top = 2
+	cd_style.border_width_bottom = 2
+	cd_style.border_width_left = 2
+	cd_style.border_width_right = 2
+	cd_style.border_color = Color(0.95, 0.36, 0.38, 0.95)
+	cd_style.content_margin_left = 22
+	cd_style.content_margin_right = 22
+	cd_style.content_margin_top = 18
+	cd_style.content_margin_bottom = 18
+	_confirm_del_panel.add_theme_stylebox_override("panel", cd_style)
+	add_child(_confirm_del_panel)
+
+	var cd_vbox := VBoxContainer.new()
+	cd_vbox.add_theme_constant_override("separation", 12)
+	_confirm_del_panel.add_child(cd_vbox)
+
+	_confirm_del_title = Label.new()
+	_confirm_del_title.text = _tr("fm_confirm_del_title")
+	_confirm_del_title.add_theme_font_size_override("font_size", 22)
+	_confirm_del_title.add_theme_color_override("font_color", Color(1.0, 0.56, 0.56))
+	cd_vbox.add_child(_confirm_del_title)
+
+	_confirm_del_msg = Label.new()
+	_confirm_del_msg.text = ""
+	_confirm_del_msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_confirm_del_msg.add_theme_font_size_override("font_size", 18)
+	_confirm_del_msg.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	cd_vbox.add_child(_confirm_del_msg)
+
+	_confirm_del_preview = Label.new()
+	_confirm_del_preview.text = ""
+	_confirm_del_preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_confirm_del_preview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_confirm_del_preview.add_theme_font_size_override("font_size", 16)
+	_confirm_del_preview.add_theme_color_override("font_color", Color(0.75, 0.82, 0.92))
+	cd_vbox.add_child(_confirm_del_preview)
+
+	var cd_btns := HBoxContainer.new()
+	cd_btns.add_theme_constant_override("separation", 14)
+	cd_btns.alignment = BoxContainer.ALIGNMENT_END
+	cd_vbox.add_child(cd_btns)
+
+	var cd_cancel := Button.new()
+	_bind_tr(cd_cancel, "fm_cancel")
+	cd_cancel.focus_mode = Control.FOCUS_NONE
+	cd_cancel.custom_minimum_size = Vector2(126, 46)
+	cd_cancel.pressed.connect(_close_confirm_delete)
+	cd_btns.add_child(cd_cancel)
+
+	_confirm_del_ok_btn = Button.new()
+	_bind_tr(_confirm_del_ok_btn, "fm_delete")
+	_confirm_del_ok_btn.focus_mode = Control.FOCUS_NONE
+	_confirm_del_ok_btn.custom_minimum_size = Vector2(138, 46)
+	_style_danger_button(_confirm_del_ok_btn)
+	_confirm_del_ok_btn.pressed.connect(_execute_confirmed_delete)
+	cd_btns.add_child(_confirm_del_ok_btn)
+
+	# --- 3. Root-Level Boundary OFF Safety Warning Dialog ---
+	_boundary_warn_panel = PanelContainer.new()
+	_boundary_warn_panel.visible = false
+	_boundary_warn_panel.z_index = 12
+	_boundary_warn_panel.anchor_left = 0.20
+	_boundary_warn_panel.anchor_right = 0.80
+	_boundary_warn_panel.anchor_top = 0.20
+	_boundary_warn_panel.anchor_bottom = 0.80
+	var bw_style := StyleBoxFlat.new()
+	bw_style.bg_color = Color(0.07, 0.085, 0.125, 1.0)
+	bw_style.corner_radius_top_left = 14
+	bw_style.corner_radius_top_right = 14
+	bw_style.corner_radius_bottom_left = 14
+	bw_style.corner_radius_bottom_right = 14
+	bw_style.border_width_top = 2
+	bw_style.border_width_bottom = 2
+	bw_style.border_width_left = 2
+	bw_style.border_width_right = 2
+	bw_style.border_color = Color(0.98, 0.68, 0.22, 0.96)
+	bw_style.content_margin_left = 24
+	bw_style.content_margin_right = 24
+	bw_style.content_margin_top = 18
+	bw_style.content_margin_bottom = 20
+	_boundary_warn_panel.add_theme_stylebox_override("panel", bw_style)
+	add_child(_boundary_warn_panel)
+
+	var bw_vbox := VBoxContainer.new()
+	bw_vbox.add_theme_constant_override("separation", 14)
+	_boundary_warn_panel.add_child(bw_vbox)
+
+	var bw_hdr := HBoxContainer.new()
+	bw_hdr.add_theme_constant_override("separation", 10)
+	bw_vbox.add_child(bw_hdr)
+
+	var bw_title := Label.new()
+	_bind_tr(bw_title, "boundary_warn_title")
+	bw_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bw_title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	bw_title.add_theme_font_size_override("font_size", 22)
+	bw_title.add_theme_color_override("font_color", Color(1.0, 0.78, 0.34))
+	bw_hdr.add_child(bw_title)
+
+	var bw_close := Button.new()
+	bw_close.text = "✕"
+	bw_close.focus_mode = Control.FOCUS_NONE
+	bw_close.custom_minimum_size = Vector2(42, 38)
+	bw_close.add_theme_font_size_override("font_size", 18)
+	bw_close.pressed.connect(_close_boundary_warning)
+	bw_hdr.add_child(bw_close)
+
+	var bw_sep := ColorRect.new()
+	bw_sep.color = Color(0.98, 0.68, 0.22, 0.30)
+	bw_sep.custom_minimum_size = Vector2(0, 2)
+	bw_vbox.add_child(bw_sep)
+
+	var bw_msg := Label.new()
+	_bind_tr(bw_msg, "boundary_warn_body")
+	bw_msg.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	bw_msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bw_msg.add_theme_font_size_override("font_size", 18)
+	bw_msg.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
+	bw_vbox.add_child(bw_msg)
+
+	var bw_btns := HBoxContainer.new()
+	bw_btns.add_theme_constant_override("separation", 14)
+	bw_btns.alignment = BoxContainer.ALIGNMENT_END
+	bw_vbox.add_child(bw_btns)
+
+	var bw_cancel := Button.new()
+	_bind_tr(bw_cancel, "fm_cancel")
+	bw_cancel.focus_mode = Control.FOCUS_NONE
+	bw_cancel.custom_minimum_size = Vector2(126, 46)
+	bw_cancel.pressed.connect(_close_boundary_warning)
+	bw_btns.add_child(bw_cancel)
+
+	var bw_ok := Button.new()
+	_bind_tr(bw_ok, "boundary_warn_ok")
+	bw_ok.focus_mode = Control.FOCUS_NONE
+	bw_ok.custom_minimum_size = Vector2(210, 46)
+	_style_danger_button(bw_ok)
+	bw_ok.pressed.connect(_confirm_boundary_off)
+	bw_btns.add_child(bw_ok)
+
+func _set_search_keyboard_visible(vis: bool) -> void:
+	if _search_kb_panel:
+		_search_kb_panel.visible = vis
+	if _search_kb_toggle_btn:
+		_search_kb_toggle_btn.set_pressed_no_signal(vis)
+
+func _open_search_overlay(source: String) -> void:
+	if _search_panel == null:
+		return
+	_close_smb_keyboard()
+	_close_confirm_delete()
+	_search_source = source
+	_search_busy = false
+	if _search_scope_lbl:
+		if source == "local":
+			_search_scope_lbl.text = _win_local_path_label.text if _win_local_path_label else _win_local_cur_dir
+		elif source == "smb":
+			_search_scope_lbl.text = _smb_path_label.text if _smb_path_label else ""
+		elif source == "dlna":
+			_search_scope_lbl.text = _dlna_path_label.text if _dlna_path_label else ""
+	if _search_input:
+		_search_input.text = ""
+	if _search_status_lbl:
+		_search_status_lbl.text = _tr("fm_search_hint")
+	if _search_results_list:
+		for c in _search_results_list.get_children():
+			c.queue_free()
+	if _search_go_btn:
+		_search_go_btn.disabled = false
+	_search_panel.visible = true
+	# Open soft keyboard automatically on standalone headsets (Android); keep hidden on desktop Windows where physical keyboard is primary.
+	_set_search_keyboard_visible(OS.get_name() != "Windows")
+	if _search_input:
+		_search_input.grab_focus()
+
+func _close_search_overlay() -> void:
+	_search_busy = false
+	if _search_panel:
+		_search_panel.visible = false
+	_set_search_keyboard_visible(false)
+
+func _execute_file_search() -> void:
+	if controller == null or _search_input == null:
+		return
+	var q := _search_input.text.strip_edges()
+	if q.is_empty():
+		if _search_status_lbl:
+			_search_status_lbl.text = _tr("fm_search_hint")
+		return
+	_set_search_keyboard_visible(false)
+	_search_busy = true
+	if _search_go_btn:
+		_search_go_btn.disabled = true
+	if _search_status_lbl:
+		_search_status_lbl.text = _tr("fm_searching")
+	if _search_results_list:
+		for c in _search_results_list.get_children():
+			c.queue_free()
+	if _search_results_scroll:
+		_search_results_scroll.scroll_vertical = 0
+
+	if _search_source == "local":
+		controller.search_local_files(_win_local_cur_dir, q, _show_images)
+	elif _search_source == "smb":
+		var srv := _smb_cur_host if not _smb_cur_host.is_empty() else _smb_cur_server
+		controller.search_smb_files(srv, _smb_cur_user, _smb_cur_pass, _smb_cur_share, _smb_cur_path, q, _show_images)
+	elif _search_source == "dlna":
+		var start_id := "0"
+		if not _dlna_nav_stack.is_empty():
+			var top: Dictionary = _dlna_nav_stack[_dlna_nav_stack.size() - 1]
+			start_id = str(top.get("object_id", top.get("id", "0")))
+		controller.search_dlna_files(_dlna_cur_server, start_id, _dlna_nav_stack, q, _show_images)
+
+func _on_file_search_results_received(result: Dictionary) -> void:
+	if _search_panel == null or not _search_panel.visible:
+		return
+	var res_src := str(result.get("source", ""))
+	if not res_src.is_empty() and res_src != _search_source:
+		return
+	_search_busy = false
+	if _search_go_btn:
+		_search_go_btn.disabled = false
+	if _search_results_list == null:
+		return
+	for c in _search_results_list.get_children():
+		_search_results_list.remove_child(c)
+		c.queue_free()
+
+	if not bool(result.get("ok", false)):
+		if _search_status_lbl:
+			_search_status_lbl.text = "Error: " + str(result.get("error", "Search failed"))
+		return
+
+	var items: Array = result.get("items", [])
+	var truncated := bool(result.get("truncated", false))
+	if items.is_empty():
+		if _search_status_lbl:
+			_search_status_lbl.text = _tr("fm_search_empty")
+		var empty := Label.new()
+		empty.text = _tr("fm_search_empty")
+		empty.add_theme_color_override("font_color", Color(0.65, 0.72, 0.82))
+		_search_results_list.add_child(empty)
+		return
+
+	if _search_status_lbl:
+		_search_status_lbl.text = _tr("fm_search_found_more", [items.size(), items.size()]) if truncated else _tr("fm_search_found", [items.size()])
+
+	for raw in items:
+		if not (raw is Dictionary):
+			continue
+		var item: Dictionary = raw
+		var nm := str(item.get("name", ""))
+		var sz := int(item.get("size", 0))
+		var rel_dir := str(item.get("rel_folder", ""))
+		var is_img := bool(item.get("is_image", false)) or PlayerController.is_image_path(nm)
+		var size_part := ("  (%s)" % _format_file_size(sz)) if sz > 0 else ""
+		var folder_part := ("   —   📁 %s" % rel_dir) if not rel_dir.is_empty() else ""
+
+		var btn := Button.new()
+		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn.clip_text = true
+		btn.custom_minimum_size = Vector2(0, 48)
+		btn.text = "%s  %s%s%s" % ["🖼️" if is_img else "🎬", nm, size_part, folder_part]
+		var snap := item.duplicate(true)
+		var src_snap := _search_source
+		btn.pressed.connect(func(): _on_search_result_clicked(src_snap, snap))
+		_search_results_list.add_child(btn)
+
+func _on_search_result_clicked(source: String, item: Dictionary) -> void:
+	_close_search_overlay()
+	_clear_search_highlight()
+	if source == "local":
+		var target_dir := str(item.get("dir", ""))
+		var match_p := str(item.get("file_path", item.get("path", "")))
+		if match_p.is_empty():
+			match_p = str(item.get("uri", item.get("name", "")))
+		_search_highlight_source = "local"
+		_search_highlight_key = _norm_match_key(match_p)
+		if target_dir.is_empty() or (_norm_match_key(target_dir) == _norm_match_key(_win_local_cur_dir) and _win_local_has_items):
+			_render_win_local_file_list(_win_local_last_items, 0)
+		else:
+			_record_current_win_local_scroll(true)
+			_win_open_local_dir(target_dir, false)
+	elif source == "smb":
+		var target_share := str(item.get("share", _smb_cur_share))
+		var target_parent := str(item.get("parent_rel", ""))
+		var target_path := str(item.get("path", ""))
+		_search_highlight_source = "smb"
+		_search_highlight_key = _norm_match_key(target_share + "/" + target_path)
+		if target_share == _smb_cur_share and target_parent == _smb_cur_path and _smb_has_items:
+			_render_smb_file_list(_smb_last_items, 0)
+		else:
+			_record_current_smb_scroll(true)
+			var srv := str(item.get("host", ""))
+			if srv.is_empty():
+				srv = _smb_cur_host if not _smb_cur_host.is_empty() else _smb_cur_server
+			_smb_connect(srv, _smb_cur_user, _smb_cur_pass, target_share, target_parent, false)
+	elif source == "dlna":
+		var parent_obj_id := str(item.get("parent_object_id", "0"))
+		var raw_stack = item.get("nav_stack", [])
+		var rebuilt_stack: Array[Dictionary] = []
+		if raw_stack is Array:
+			for step in raw_stack:
+				if step is Dictionary:
+					var oid := str(step.get("object_id", step.get("id", "0")))
+					rebuilt_stack.append({
+						"object_id": oid,
+						"name": str(step.get("name", "")),
+						"scroll": int(step.get("scroll", 0)),
+					})
+		if not rebuilt_stack.is_empty():
+			_dlna_nav_stack = rebuilt_stack
+		var match_v := str(item.get("url", ""))
+		if match_v.is_empty():
+			match_v = str(item.get("object_id", item.get("name", "")))
+		_search_highlight_source = "dlna"
+		_search_highlight_key = _norm_match_key(match_v)
+		_dlna_restore_scroll_on_load = false
+		_dlna_update_breadcrumb()
+		_show_dlna_file_hint(_tr("dlna_loading_folder"))
+		if controller and not _dlna_cur_server.is_empty():
+			controller.dlna_browse(_dlna_cur_server, parent_obj_id)

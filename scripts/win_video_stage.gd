@@ -6,11 +6,17 @@ class_name WinVideoStage
 
 var _mat: ShaderMaterial
 var _tex: ImageTexture
+var _tex_right: ImageTexture
 var _tex_rd: Texture2DRD
+var _tex_rd_right: Texture2DRD
 var _rd: RenderingDevice = null
 var _rd_tex_rid: RID = RID()
+var _rd_tex_rid_right: RID = RID()
 var _zc_rids: Array[RID] = []
 var _zc_gen: int = 0
+var _cur_stereo_mode: int = 0
+var _fs_primed: bool = false
+var _fs_toggle: int = 0
 var _quad_mesh_inst: MeshInstance3D
 var _quad_mesh: QuadMesh
 var _cyl_mesh_inst: MeshInstance3D
@@ -36,19 +42,32 @@ func _exit_tree() -> void:
 func _free_zc_textures() -> void:
 	if _tex_rd != null:
 		_tex_rd.texture_rd_rid = RID()
+	if _tex_rd_right != null:
+		_tex_rd_right.texture_rd_rid = RID()
 	if _rd != null:
 		for rid in _zc_rids:
 			if rid.is_valid():
 				_rd.free_rid(rid)
 	_zc_rids.clear()
 	_zc_gen = 0
+	_fs_primed = false
 
 func _free_rd_texture() -> void:
 	if _tex_rd != null:
 		_tex_rd.texture_rd_rid = RID()
+	if _tex_rd_right != null:
+		_tex_rd_right.texture_rd_rid = RID()
 	if _rd != null and _rd_tex_rid.is_valid():
 		_rd.free_rid(_rd_tex_rid)
 		_rd_tex_rid = RID()
+	if _rd != null and _rd_tex_rid_right.is_valid():
+		_rd.free_rid(_rd_tex_rid_right)
+		_rd_tex_rid_right = RID()
+	_fs_primed = false
+
+func reset_frame_sequential() -> void:
+	_fs_primed = false
+	_fs_toggle = 0
 
 func configure_player_vulkan(win_player: Object) -> bool:
 	if win_player == null:
@@ -74,6 +93,7 @@ func _build_shader_material() -> void:
 render_mode unshaded, cull_disabled, depth_draw_opaque;
 
 uniform sampler2D video_tex : source_color, filter_linear_mipmap, repeat_disable;
+uniform sampler2D video_tex_right : source_color, filter_linear_mipmap, repeat_disable;
 uniform int stereo_mode = 0;
 uniform bool swap_eyes = false;
 uniform bool fisheye_mode = false;
@@ -114,7 +134,13 @@ void fragment() {
 	} else if (stereo_mode == 2) {
 		uv.y = uv.y * 0.5 + (eye == 1 ? 0.5 : 0.0);
 	}
-	vec3 col = texture(video_tex, clamp(uv, vec2(0.0), vec2(1.0))).rgb;
+	vec2 clamped_uv = clamp(uv, vec2(0.0), vec2(1.0));
+	vec3 col;
+	if (stereo_mode == 3) {
+		col = (eye == 0) ? texture(video_tex, clamped_uv).rgb : texture(video_tex_right, clamped_uv).rgb;
+	} else {
+		col = texture(video_tex, clamped_uv).rgb;
+	}
 	if (bgra_swizzle) {
 		col = col.bgr;
 	}
@@ -257,12 +283,15 @@ func _build_equirect_sphere_mesh(radius: float, horiz_angle: float, lon_segs: in
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	return mesh
 
-func _ensure_rd_texture(w: int, h: int) -> bool:
+func _ensure_rd_texture(w: int, h: int, need_right: bool = false) -> bool:
 	if _rd == null:
 		return false
-	if _rd_tex_rid.is_valid() and w == _tex_w and h == _tex_h:
+	var have_left := _rd_tex_rid.is_valid() and w == _tex_w and h == _tex_h
+	var have_right := (not need_right) or (_rd_tex_rid_right.is_valid() and w == _tex_w and h == _tex_h)
+	if have_left and have_right:
 		return true
-	_free_rd_texture()
+	if not have_left:
+		_free_rd_texture()
 	var fmt := RDTextureFormat.new()
 	fmt.width = w
 	fmt.height = h
@@ -272,16 +301,25 @@ func _ensure_rd_texture(w: int, h: int) -> bool:
 	fmt.array_layers = 1
 	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_UPDATE_BIT
 	var view := RDTextureView.new()
-	_rd_tex_rid = _rd.texture_create(fmt, view)
 	if not _rd_tex_rid.is_valid():
-		return false
-	if _tex_rd == null:
-		_tex_rd = Texture2DRD.new()
-	_tex_rd.texture_rd_rid = _rd_tex_rid
+		_rd_tex_rid = _rd.texture_create(fmt, view)
+		if not _rd_tex_rid.is_valid():
+			return false
+		if _tex_rd == null:
+			_tex_rd = Texture2DRD.new()
+		_tex_rd.texture_rd_rid = _rd_tex_rid
+	if need_right and not _rd_tex_rid_right.is_valid():
+		_rd_tex_rid_right = _rd.texture_create(fmt, view)
+		if not _rd_tex_rid_right.is_valid():
+			return false
+		if _tex_rd_right == null:
+			_tex_rd_right = Texture2DRD.new()
+		_tex_rd_right.texture_rd_rid = _rd_tex_rid_right
 	_tex_w = w
 	_tex_h = h
 	if _mat:
 		_mat.set_shader_parameter("video_tex", _tex_rd)
+		_mat.set_shader_parameter("video_tex_right", _tex_rd_right if (_tex_rd_right != null and _rd_tex_rid_right.is_valid()) else _tex_rd)
 		_mat.set_shader_parameter("bgra_swizzle", false)
 	return true
 
@@ -326,41 +364,93 @@ func _ensure_zc_textures(win_player: Object, w: int, h: int) -> bool:
 	_tex_h = h
 	if _tex_rd == null:
 		_tex_rd = Texture2DRD.new()
+	if _tex_rd_right == null:
+		_tex_rd_right = Texture2DRD.new()
 	if _mat:
 		_mat.set_shader_parameter("video_tex", _tex_rd)
+		_mat.set_shader_parameter("video_tex_right", _tex_rd_right)
 		_mat.set_shader_parameter("bgra_swizzle", false)
 	win_player.call("ack_zc_generation", gen)
 	return true
 
-func update_from_player(win_player: Object, w: int, h: int) -> void:
+func update_from_player(win_player: Object, w: int, h: int, frame_seq: int = -1) -> void:
 	if win_player == null or w <= 0 or h <= 0:
 		return
+	var is_fs := (_cur_stereo_mode == 3)
+	var is_right := ((frame_seq & 1) == 1) if frame_seq >= 0 else ((_fs_toggle & 1) == 1)
+	_fs_toggle += 1
 	if _rd != null and bool(win_player.call("is_zero_copy_active")):
 		if _ensure_zc_textures(win_player, w, h):
 			var slot: int = clampi(int(win_player.call("get_zc_active_slot")), 0, 1)
-			_tex_rd.texture_rd_rid = _zc_rids[slot]
+			if is_fs:
+				if not _fs_primed:
+					_tex_rd.texture_rd_rid = _zc_rids[slot]
+					_tex_rd_right.texture_rd_rid = _zc_rids[slot]
+					_fs_primed = true
+				elif is_right:
+					_tex_rd_right.texture_rd_rid = _zc_rids[slot]
+				else:
+					_tex_rd.texture_rd_rid = _zc_rids[slot]
+			else:
+				_tex_rd.texture_rd_rid = _zc_rids[slot]
+				if _tex_rd_right:
+					_tex_rd_right.texture_rd_rid = _zc_rids[slot]
 			return
-	if _rd != null and _ensure_rd_texture(w, h):
-		if bool(win_player.call("upload_frame_to_rd", _rd, _rd_tex_rid)):
-			return
+	if _rd != null and _ensure_rd_texture(w, h, is_fs):
+		if is_fs:
+			if not _fs_primed:
+				var ok_l := bool(win_player.call("upload_frame_to_rd", _rd, _rd_tex_rid))
+				var ok_r := bool(win_player.call("upload_frame_to_rd", _rd, _rd_tex_rid_right))
+				if ok_l or ok_r:
+					_fs_primed = true
+					return
+			else:
+				var target_rid := _rd_tex_rid_right if is_right else _rd_tex_rid
+				if bool(win_player.call("upload_frame_to_rd", _rd, target_rid)):
+					return
+		else:
+			if bool(win_player.call("upload_frame_to_rd", _rd, _rd_tex_rid)):
+				return
 	var bgra: PackedByteArray = win_player.call("get_frame_rgba")
-	update_frame(w, h, bgra)
+	update_frame(w, h, bgra, frame_seq)
 
-func update_frame(w: int, h: int, bgra_bytes: PackedByteArray) -> void:
+func update_frame(w: int, h: int, bgra_bytes: PackedByteArray, frame_seq: int = -1) -> void:
 	if w <= 0 or h <= 0 or bgra_bytes.size() != w * h * 4:
 		return
+	var is_fs := (_cur_stereo_mode == 3)
+	var is_right := ((frame_seq & 1) == 1) if frame_seq >= 0 else ((_fs_toggle & 1) == 1)
+	if frame_seq < 0:
+		_fs_toggle += 1
 	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, bgra_bytes)
-	if w != _tex_w or h != _tex_h or _tex == null or _rd_tex_rid.is_valid() or not _zc_rids.is_empty():
+	var reset_needed := (w != _tex_w or h != _tex_h or _tex == null or _rd_tex_rid.is_valid() or not _zc_rids.is_empty())
+	if reset_needed:
 		_free_zc_textures()
 		_free_rd_texture()
 		_tex_w = w
 		_tex_h = h
 		_tex = ImageTexture.create_from_image(img)
+		_tex_right = ImageTexture.create_from_image(img)
+		_fs_primed = is_fs
 		if _mat:
 			_mat.set_shader_parameter("video_tex", _tex)
+			_mat.set_shader_parameter("video_tex_right", _tex_right)
 			_mat.set_shader_parameter("bgra_swizzle", true)
 	else:
-		_tex.update(img)
+		if is_fs:
+			if _tex_right == null:
+				_tex_right = ImageTexture.create_from_image(img)
+				if _mat:
+					_mat.set_shader_parameter("video_tex_right", _tex_right)
+			if not _fs_primed:
+				_tex.update(img)
+				_tex_right.update(img)
+				_fs_primed = true
+			elif is_right:
+				_tex_right.update(img)
+			else:
+				_tex.update(img)
+		else:
+			_tex.update(img)
 
 func set_static_image(img: Image) -> bool:
 	if img == null or img.is_empty():
@@ -372,8 +462,10 @@ func set_static_image(img: Image) -> bool:
 	_tex_w = img.get_width()
 	_tex_h = img.get_height()
 	_tex = ImageTexture.create_from_image(img)
+	_tex_right = _tex
 	if _mat:
 		_mat.set_shader_parameter("video_tex", _tex)
+		_mat.set_shader_parameter("video_tex_right", _tex_right)
 		_mat.set_shader_parameter("bgra_swizzle", false)
 	return true
 
@@ -382,11 +474,15 @@ func clear_frame() -> void:
 	_free_rd_texture()
 	_tex_w = 0
 	_tex_h = 0
+	_fs_primed = false
+	_fs_toggle = 0
 	var blank := Image.create(2, 2, false, Image.FORMAT_RGBA8)
 	blank.fill(Color(0.0, 0.0, 0.0, 1.0))
 	_tex = ImageTexture.create_from_image(blank)
+	_tex_right = _tex
 	if _mat:
 		_mat.set_shader_parameter("video_tex", _tex)
+		_mat.set_shader_parameter("video_tex_right", _tex_right)
 		_mat.set_shader_parameter("bgra_swizzle", false)
 	hide_all()
 
@@ -418,8 +514,13 @@ func configure(
 	screen_distance: float,
 	cyl_radius: float,
 	cyl_angle: float,
-	aspect: float
+	aspect: float,
+	screen_pos_y_deg: float = 0.0
 ) -> void:
+	var prev_stereo := _cur_stereo_mode
+	_cur_stereo_mode = stereo_mode
+	if stereo_mode == 3 and prev_stereo != 3:
+		_fs_primed = false
 	if _mat:
 		_mat.set_shader_parameter("stereo_mode", stereo_mode)
 		_mat.set_shader_parameter("swap_eyes", swap_eyes)
@@ -433,10 +534,12 @@ func configure(
 	var show_cyl := (projection_mode == 0 and flat_sub_mode == 1)
 	var show_180 := (projection_mode == 1)
 	var show_360 := (projection_mode == 2)
+	var pos_y_rad := deg_to_rad(screen_pos_y_deg)
 
 	if _quad_mesh_inst:
 		_quad_mesh.size = quad_size
-		_quad_mesh_inst.position = Vector3(0.0, 0.25, -screen_distance)
+		_quad_mesh_inst.position = Vector3(0.0, screen_distance * sin(pos_y_rad), -screen_distance * cos(pos_y_rad))
+		_quad_mesh_inst.rotation = Vector3(pos_y_rad, 0.0, 0.0)
 		_quad_mesh_inst.visible = show_quad
 
 	if _cyl_mesh_inst:
@@ -445,10 +548,13 @@ func configure(
 			_last_cyl_angle = cyl_angle
 			_last_cyl_aspect = aspect
 			_cyl_mesh_inst.mesh = _build_cylinder_mesh(cyl_radius, cyl_angle, aspect, 48)
-		_cyl_mesh_inst.position = Vector3(0.0, 0.25, 0.0)
+		_cyl_mesh_inst.position = Vector3.ZERO
+		_cyl_mesh_inst.rotation = Vector3(pos_y_rad, 0.0, 0.0)
 		_cyl_mesh_inst.visible = show_cyl
 
 	if _vr180_mesh_inst:
+		_vr180_mesh_inst.rotation = Vector3(pos_y_rad, 0.0, 0.0)
 		_vr180_mesh_inst.visible = show_180
 	if _vr360_mesh_inst:
+		_vr360_mesh_inst.rotation = Vector3(pos_y_rad, 0.0, 0.0)
 		_vr360_mesh_inst.visible = show_360
