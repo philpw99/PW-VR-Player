@@ -1,6 +1,8 @@
 # PW VR Player — User Guides / 用户指南
 
-Choose the user guide for your platform and language (**v1.6.0**):
+Choose the user guide for your platform and language (**v1.7.0**). Each guide covers the new color profiles and the in-VR **WebView**, including **Size & Position** and optional Plex native playback. Windows WebView requires the Microsoft Edge WebView2 Runtime.
+
+请选择对应平台和语言的 **v1.7.0** 用户指南。每份指南都介绍了新增的色彩预设、VR 内置浏览器的**大小与位置**调节，以及可选的 Plex 原生播放。Windows 端浏览器需要 Microsoft Edge WebView2 运行时。
 
 ### English
 - **[Meta Quest 3 / Standalone XR User Guide](USER_GUIDE_QUEST3.md)** — Setup for Meta Quest 3, Pico & Android XR, USB OTG external drives (exFAT/FAT32/NTFS), HEIC & Apple Spatial Photos, Frame Sequential 3D, DeoVR Alpha-Pack Passthrough, Quest 3 Boundary ON/OFF toggle, Standalone 3D Video Adjustments + Audio Delay, Kiosk Mode & 4-Digit PIN lock, Hand Tracking toggle & expanded Left-Hand Pinch Menu sliders, File Manager Search/Sort/Modify, SMB/DLNA/Jellyfin/Emby/Local/Stream playback, Help tab, and curved/flat WebView browser.

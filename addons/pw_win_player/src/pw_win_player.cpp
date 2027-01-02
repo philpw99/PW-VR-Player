@@ -28,6 +28,7 @@
 #include "include/mpv/client.h"
 #include "include/mpv/render.h"
 #include "include/mpv/render_gl.h"
+#include "pw_win_webview.hpp"
 
 // OpenGL constants/types not in legacy Win32 GL/gl.h
 #ifndef GL_FRAMEBUFFER
@@ -526,6 +527,7 @@ public:
     }
 
     void shutdown() {
+        webview_.shutdown();
         std::lock_guard<std::mutex> lk(init_mtx_);
         if (!initialized_ && !mpv_) return;
         shutting_down_ = true;
@@ -560,10 +562,13 @@ public:
             sub_text_.clear();
             active_sub_is_bitmap_ = false;
             has_loaded_ = true;
+            waiting_for_file_ = true;
+            is_playing_ = false;
         }
         int flag = 0;
         g_mpv.set_property(mpv_, "pause", MPV_FORMAT_FLAG, &flag);
         g_mpv.set_property_string(mpv_, "sub-visibility", "no");
+        // URLs may contain credentials. Pass the full URI only to mpv; report errors by code.
         const char *cmd[] = {"loadfile", uri.c_str(), "replace", nullptr};
         int rc = g_mpv.command(mpv_, cmd);
         if (rc < 0) {
@@ -580,6 +585,7 @@ public:
         {
             std::lock_guard<std::mutex> lk(state_mtx_);
             has_loaded_ = false;
+            waiting_for_file_ = false;
             is_playing_ = false;
             playback_state_ = "idle";
             pos_ms_ = 0;
@@ -1349,6 +1355,11 @@ private:
         if (!has_loaded_) {
             playback_state_ = "idle";
             is_playing_ = false;
+        } else if (waiting_for_file_) {
+            // Pause/cache notifications can arrive before loadfile succeeds.
+            // Don't commit a pending WebView handoff or seek until FILE_LOADED.
+            playback_state_ = "buffering";
+            is_playing_ = false;
         } else if (eof_reached_) {
             playback_state_ = "ended";
             is_playing_ = false;
@@ -1450,6 +1461,7 @@ private:
 
             if (ev->event_id == MPV_EVENT_FILE_LOADED) {
                 std::lock_guard<std::mutex> lk(state_mtx_);
+                waiting_for_file_ = false;
                 eof_reached_ = false;
                 buffering_ = false;
                 update_playback_state_locked();
@@ -1578,6 +1590,7 @@ private:
 
     std::mutex state_mtx_;
     bool has_loaded_ = false;
+    bool waiting_for_file_ = false;
     bool paused_ = false;
     bool buffering_ = false;
     bool eof_reached_ = false;
@@ -1620,6 +1633,12 @@ public:
     alignas(16) uint8_t cached_pba_[64] = {0};
     size_t cached_pba_size_ = 0;
     bool cached_pba_init_ = false;
+
+    pw_webview::WinWebView webview_;
+    alignas(16) uint8_t wv_cached_pba_[64] = {0};
+    size_t wv_cached_pba_size_ = 0;
+    bool wv_cached_pba_init_ = false;
+    std::vector<uint8_t> wv_tmp_rgba_;
 };
 
 // --- Godot 4.7 C GDExtension Glue ---
@@ -2000,8 +2019,58 @@ static void pw_free_instance(void * /*userdata*/, GDExtensionClassInstancePtr p_
             g_gd.pba_dtor(inst->cached_pba_);
             inst->cached_pba_init_ = false;
         }
+        if (inst->wv_cached_pba_init_ && g_gd.pba_dtor) {
+            g_gd.pba_dtor(inst->wv_cached_pba_);
+            inst->wv_cached_pba_init_ = false;
+        }
         delete inst;
     }
+}
+
+static void gd_ret_webview_pba(GDExtensionVariantPtr r, WinMpvPlayer *self) {
+    int w = 0, h = 0;
+    if (!self->webview_.copy_front_rgba(self->wv_tmp_rgba_, w, h) || self->wv_tmp_rgba_.empty()) {
+        OpaqueBox empty_pba;
+        g_gd.pba_ctor(empty_pba.data, nullptr);
+        g_gd.v_from_pba(r, empty_pba.data);
+        if (g_gd.pba_dtor) g_gd.pba_dtor(empty_pba.data);
+        return;
+    }
+    const size_t sz = self->wv_tmp_rgba_.size();
+    if (!self->wv_cached_pba_init_) {
+        g_gd.pba_ctor(self->wv_cached_pba_, nullptr);
+        self->wv_cached_pba_init_ = true;
+        self->wv_cached_pba_size_ = 0;
+    }
+    if (self->wv_cached_pba_size_ != sz) {
+        OpaqueBox var_pba;
+        g_gd.v_from_pba(var_pba.data, self->wv_cached_pba_);
+        if (g_gd.pba_dtor) g_gd.pba_dtor(self->wv_cached_pba_);
+
+        OpaqueBox var_len;
+        int64_t len64 = static_cast<int64_t>(sz);
+        g_gd.v_from_int(var_len.data, &len64);
+
+        OpaqueBox sn_resize;
+        make_sn(sn_resize, "resize");
+        OpaqueBox var_ret;
+        GDExtensionConstVariantPtr args[1] = {var_len.data};
+        GDExtensionCallError cerr = {};
+        g_gd.variant_call(var_pba.data, sn_resize.data, args, 1, var_ret.data, &cerr);
+        g_gd.variant_destroy(var_ret.data);
+        g_gd.variant_destroy(var_len.data);
+        free_sn(sn_resize);
+
+        std::memset(self->wv_cached_pba_, 0, sizeof(self->wv_cached_pba_));
+        g_gd.v_to_pba(self->wv_cached_pba_, var_pba.data);
+        g_gd.variant_destroy(var_pba.data);
+        self->wv_cached_pba_size_ = sz;
+    }
+    uint8_t *dst = g_gd.pba_index(self->wv_cached_pba_, 0);
+    if (dst) {
+        std::memcpy(dst, self->wv_tmp_rgba_.data(), sz);
+    }
+    g_gd.v_from_pba(r, self->wv_cached_pba_);
 }
 
 // Method dispatch IDs
@@ -2046,6 +2115,27 @@ enum MethodId : intptr_t {
     M_ACK_ZC_GENERATION,
     M_DECODE_WIC_IMAGE,
     M_GET_WIC_LAST_ERROR,
+    M_WV_SET_VISIBLE,
+    M_WV_RESIZE,
+    M_WV_LOAD_URL,
+    M_WV_GO_BACK,
+    M_WV_GO_FORWARD,
+    M_WV_RELOAD,
+    M_WV_MOUSE_EVENT,
+    M_WV_SCROLL,
+    M_WV_INJECT_TEXT,
+    M_WV_SEND_KEY,
+    M_WV_CLEAR_INPUT,
+    M_WV_GET_FRAME_SEQ,
+    M_WV_GET_FRAME_WIDTH,
+    M_WV_GET_FRAME_HEIGHT,
+    M_WV_GET_FRAME_RGBA,
+    M_WV_POP_URL_CHANGED,
+    M_WV_POP_VIDEO_LINK,
+    M_WV_SET_PLEX_HOOK,
+    M_WV_PLEX_RESULT,
+    M_WV_POP_PLEX_REQUEST,
+    M_WV_GET_STATUS,
     M_SHUTDOWN,
 };
 
@@ -2147,6 +2237,65 @@ static void pw_method_call(
         case M_GET_WIC_LAST_ERROR:
             gd_ret_string(r_return, get_wic_last_err());
             break;
+        case M_WV_SET_VISIBLE:
+            if (p_arg_count >= 1) self->webview_.set_visible(gd_var_to_bool(p_args[0]));
+            break;
+        case M_WV_RESIZE:
+            if (p_arg_count >= 2) self->webview_.resize(static_cast<int>(gd_var_to_int(p_args[0])), static_cast<int>(gd_var_to_int(p_args[1])));
+            break;
+        case M_WV_LOAD_URL:
+            if (p_arg_count >= 1) self->webview_.load_url(gd_var_to_string(p_args[0]));
+            break;
+        case M_WV_GO_BACK: self->webview_.go_back(); break;
+        case M_WV_GO_FORWARD: self->webview_.go_forward(); break;
+        case M_WV_RELOAD: self->webview_.reload(); break;
+        case M_WV_MOUSE_EVENT:
+            if (p_arg_count >= 4) {
+                self->webview_.mouse_event(
+                    static_cast<int>(gd_var_to_int(p_args[0])),
+                    static_cast<float>(gd_var_to_float(p_args[1])),
+                    static_cast<float>(gd_var_to_float(p_args[2])),
+                    static_cast<int>(gd_var_to_int(p_args[3]))
+                );
+            }
+            break;
+        case M_WV_SCROLL:
+            if (p_arg_count >= 3) {
+                self->webview_.scroll(
+                    static_cast<float>(gd_var_to_float(p_args[0])),
+                    static_cast<float>(gd_var_to_float(p_args[1])),
+                    static_cast<float>(gd_var_to_float(p_args[2]))
+                );
+            }
+            break;
+        case M_WV_INJECT_TEXT:
+            if (p_arg_count >= 1) self->webview_.inject_text(gd_var_to_string(p_args[0]));
+            break;
+        case M_WV_SEND_KEY:
+            if (p_arg_count >= 4) {
+                self->webview_.send_key(
+                    static_cast<int>(gd_var_to_int(p_args[0])),
+                    gd_var_to_string(p_args[1]),
+                    gd_var_to_string(p_args[2]),
+                    static_cast<int>(gd_var_to_int(p_args[3]))
+                );
+            }
+            break;
+        case M_WV_CLEAR_INPUT: self->webview_.clear_input(); break;
+        case M_WV_GET_FRAME_SEQ: gd_ret_int(r_return, self->webview_.get_frame_seq()); break;
+        case M_WV_GET_FRAME_WIDTH: gd_ret_int(r_return, self->webview_.get_frame_width()); break;
+        case M_WV_GET_FRAME_HEIGHT: gd_ret_int(r_return, self->webview_.get_frame_height()); break;
+        case M_WV_GET_FRAME_RGBA: gd_ret_webview_pba(r_return, self); break;
+        case M_WV_POP_URL_CHANGED: gd_ret_string(r_return, self->webview_.pop_url_changed()); break;
+        case M_WV_POP_VIDEO_LINK: gd_ret_string(r_return, self->webview_.pop_video_link()); break;
+        case M_WV_SET_PLEX_HOOK:
+            if (p_arg_count >= 1) self->webview_.set_plex_hook(gd_var_to_string(p_args[0]));
+            break;
+        case M_WV_PLEX_RESULT:
+            if (p_arg_count >= 2) self->webview_.plex_result(gd_var_to_string(p_args[0]), gd_var_to_bool(p_args[1]));
+            break;
+        case M_WV_POP_PLEX_REQUEST: gd_ret_string(r_return, self->webview_.pop_plex_request()); break;
+        case M_WV_GET_STATUS: gd_ret_string(r_return, self->webview_.get_status()); break;
         case M_SHUTDOWN: self->shutdown(); break;
     }
 }
@@ -2261,6 +2410,27 @@ static void pw_initialize_level(void * /*userdata*/, GDExtensionInitializationLe
     bind_method(class_sn, "ack_zc_generation", M_ACK_ZC_GENERATION, GDEXTENSION_VARIANT_TYPE_NIL, {{"gen", GDEXTENSION_VARIANT_TYPE_INT}});
     bind_method(class_sn, "decode_wic_image", M_DECODE_WIC_IMAGE, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY, {{"bytes", GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY}, {"max_dim", GDEXTENSION_VARIANT_TYPE_INT}});
     bind_method(class_sn, "get_wic_last_error", M_GET_WIC_LAST_ERROR, GDEXTENSION_VARIANT_TYPE_STRING);
+    bind_method(class_sn, "webview_set_visible", M_WV_SET_VISIBLE, GDEXTENSION_VARIANT_TYPE_NIL, {{"visible", GDEXTENSION_VARIANT_TYPE_BOOL}});
+    bind_method(class_sn, "webview_resize", M_WV_RESIZE, GDEXTENSION_VARIANT_TYPE_NIL, {{"width", GDEXTENSION_VARIANT_TYPE_INT}, {"height", GDEXTENSION_VARIANT_TYPE_INT}});
+    bind_method(class_sn, "webview_load_url", M_WV_LOAD_URL, GDEXTENSION_VARIANT_TYPE_NIL, {{"url", GDEXTENSION_VARIANT_TYPE_STRING}});
+    bind_method(class_sn, "webview_go_back", M_WV_GO_BACK, GDEXTENSION_VARIANT_TYPE_NIL);
+    bind_method(class_sn, "webview_go_forward", M_WV_GO_FORWARD, GDEXTENSION_VARIANT_TYPE_NIL);
+    bind_method(class_sn, "webview_reload", M_WV_RELOAD, GDEXTENSION_VARIANT_TYPE_NIL);
+    bind_method(class_sn, "webview_mouse_event", M_WV_MOUSE_EVENT, GDEXTENSION_VARIANT_TYPE_NIL, {{"kind", GDEXTENSION_VARIANT_TYPE_INT}, {"x", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"y", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"buttons", GDEXTENSION_VARIANT_TYPE_INT}});
+    bind_method(class_sn, "webview_scroll", M_WV_SCROLL, GDEXTENSION_VARIANT_TYPE_NIL, {{"delta_y", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"x", GDEXTENSION_VARIANT_TYPE_FLOAT}, {"y", GDEXTENSION_VARIANT_TYPE_FLOAT}});
+    bind_method(class_sn, "webview_inject_text", M_WV_INJECT_TEXT, GDEXTENSION_VARIANT_TYPE_NIL, {{"text", GDEXTENSION_VARIANT_TYPE_STRING}});
+    bind_method(class_sn, "webview_send_key", M_WV_SEND_KEY, GDEXTENSION_VARIANT_TYPE_NIL, {{"vk", GDEXTENSION_VARIANT_TYPE_INT}, {"key_name", GDEXTENSION_VARIANT_TYPE_STRING}, {"code_name", GDEXTENSION_VARIANT_TYPE_STRING}, {"modifiers", GDEXTENSION_VARIANT_TYPE_INT}});
+    bind_method(class_sn, "webview_clear_input", M_WV_CLEAR_INPUT, GDEXTENSION_VARIANT_TYPE_NIL);
+    bind_method(class_sn, "webview_get_frame_seq", M_WV_GET_FRAME_SEQ, GDEXTENSION_VARIANT_TYPE_INT);
+    bind_method(class_sn, "webview_get_frame_width", M_WV_GET_FRAME_WIDTH, GDEXTENSION_VARIANT_TYPE_INT);
+    bind_method(class_sn, "webview_get_frame_height", M_WV_GET_FRAME_HEIGHT, GDEXTENSION_VARIANT_TYPE_INT);
+    bind_method(class_sn, "webview_get_frame_rgba", M_WV_GET_FRAME_RGBA, GDEXTENSION_VARIANT_TYPE_PACKED_BYTE_ARRAY);
+    bind_method(class_sn, "webview_pop_url_changed", M_WV_POP_URL_CHANGED, GDEXTENSION_VARIANT_TYPE_STRING);
+    bind_method(class_sn, "webview_pop_video_link", M_WV_POP_VIDEO_LINK, GDEXTENSION_VARIANT_TYPE_STRING);
+    bind_method(class_sn, "webview_set_plex_hook", M_WV_SET_PLEX_HOOK, GDEXTENSION_VARIANT_TYPE_NIL, {{"script", GDEXTENSION_VARIANT_TYPE_STRING}});
+    bind_method(class_sn, "webview_plex_result", M_WV_PLEX_RESULT, GDEXTENSION_VARIANT_TYPE_NIL, {{"id", GDEXTENSION_VARIANT_TYPE_STRING}, {"success", GDEXTENSION_VARIANT_TYPE_BOOL}});
+    bind_method(class_sn, "webview_pop_plex_request", M_WV_POP_PLEX_REQUEST, GDEXTENSION_VARIANT_TYPE_STRING);
+    bind_method(class_sn, "webview_get_status", M_WV_GET_STATUS, GDEXTENSION_VARIANT_TYPE_STRING);
     bind_method(class_sn, "shutdown", M_SHUTDOWN, GDEXTENSION_VARIANT_TYPE_NIL);
 
     free_sn(parent_sn);

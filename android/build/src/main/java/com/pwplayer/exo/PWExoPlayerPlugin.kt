@@ -91,6 +91,8 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
             SignalInfo("webview_url_changed", String::class.java)
         private val SIGNAL_WEBVIEW_VIDEO_LINK_CLICKED =
             SignalInfo("webview_video_link_clicked", String::class.java)
+        private val SIGNAL_WEBVIEW_PLEX_REQUEST =
+            SignalInfo("webview_plex_request", String::class.java, String::class.java)
         private val SIGNAL_IMAGE_READY =
             SignalInfo("image_ready", String::class.java, String::class.java, String::class.java)
         private val SIGNAL_LOCAL_DIR_LIST_READY =
@@ -144,7 +146,8 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
     private val webViewManager = WebViewManager(
         activityProvider = { activity },
         onUrlChanged = { url -> emitSignal(SIGNAL_WEBVIEW_URL_CHANGED, url) },
-        onVideoLinkClicked = { url -> emitSignal(SIGNAL_WEBVIEW_VIDEO_LINK_CLICKED, url) }
+        onVideoLinkClicked = { url -> emitSignal(SIGNAL_WEBVIEW_VIDEO_LINK_CLICKED, url) },
+        onPlexRequest = { source, payload -> emitSignal(SIGNAL_WEBVIEW_PLEX_REQUEST, source, payload) }
     )
     private val mediaPlaySeq = java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -198,6 +201,7 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
         SIGNAL_AUDIO_TRACKS_CHANGED,
         SIGNAL_WEBVIEW_URL_CHANGED,
         SIGNAL_WEBVIEW_VIDEO_LINK_CLICKED,
+        SIGNAL_WEBVIEW_PLEX_REQUEST,
         SIGNAL_IMAGE_READY,
         SIGNAL_LOCAL_DIR_LIST_READY,
         SIGNAL_DLNA_LOCATIONS_READY,
@@ -336,7 +340,8 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
 
             override fun onPlayerError(error: PlaybackException) {
                 val friendly = formatPlaybackError(error)
-                Log.e(TAG, "Playback error (${error.errorCodeName}): $friendly", error)
+                // Exception chains can contain signed stream URLs and Plex credentials.
+                Log.e(TAG, "Playback error (${error.errorCodeName})")
                 emitSignal(SIGNAL_PLAYER_ERROR, friendly)
             }
         })
@@ -389,6 +394,16 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
     @UsedByGodot
     fun webViewLoadUrl(url: String) {
         webViewManager.loadUrl(url)
+    }
+
+    @UsedByGodot
+    fun webViewSetPlexHook(script: String) {
+        webViewManager.setPlexHook(script)
+    }
+
+    @UsedByGodot
+    fun webViewPlexResult(id: String, success: Boolean) {
+        webViewManager.plexResult(id, success)
     }
 
     @UsedByGodot
@@ -532,6 +547,20 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
     }
 
     @UsedByGodot
+    fun setVideoColorProfile(profile: Int, colorSpace: Int) {
+        stereoRenderer.colorProfile = profile.coerceIn(0, 6)
+        stereoRenderer.colorSpace = colorSpace.coerceIn(0, 4)
+        stereoRenderer.requestRedraw()
+    }
+
+    @UsedByGodot
+    fun setVideoContrastGamma(contrast: Float, gammaVal: Float) {
+        stereoRenderer.contrast = contrast.coerceIn(0.5f, 2.0f)
+        stereoRenderer.gammaVal = gammaVal.coerceIn(0.5f, 2.0f)
+        stereoRenderer.requestRedraw()
+    }
+
+    @UsedByGodot
     fun setVideoAdjustments(brightness: Float, hueDeg: Float, saturation: Float, horizOffset: Float, zoom: Float) {
         stereoRenderer.brightness = brightness.coerceIn(-0.5f, 0.5f)
         stereoRenderer.hueDeg = hueDeg.coerceIn(-180f, 180f)
@@ -599,8 +628,12 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ->
                 "Hardware decoder failed to initialize"
             else ->
-                "${error.errorCodeName}: ${error.cause?.message ?: error.message ?: "Playback failed"}"
+                "${error.errorCodeName}: ${safePlaybackMessage(error.cause ?: error, "Playback failed")}"
         }
+    }
+
+    private fun safePlaybackMessage(error: Throwable, fallback: String): String {
+        return error.message?.takeUnless { it.contains("X-Plex-Token", ignoreCase = true) } ?: fallback
     }
 
     private fun formatCodecLabel(mime: String?): String {
@@ -1137,8 +1170,8 @@ class PWExoPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
                 exo.prepare()
                 exo.playWhenReady = true
             } catch (e: Exception) {
-                Log.e(TAG, "loadUri failed: $trimmed", e)
-                emitSignal(SIGNAL_PLAYER_ERROR, e.message ?: "Failed to load video")
+                Log.e(TAG, "loadUri failed: ${e.javaClass.simpleName}")
+                emitSignal(SIGNAL_PLAYER_ERROR, safePlaybackMessage(e, "Failed to load video"))
             }
         }
     }

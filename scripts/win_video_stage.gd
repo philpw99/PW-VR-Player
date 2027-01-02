@@ -99,11 +99,94 @@ uniform bool swap_eyes = false;
 uniform bool fisheye_mode = false;
 uniform bool bgra_swizzle = false;
 uniform bool color_adjust = false;
+uniform int color_profile = 0;
+uniform int color_space = 0;
 uniform float brightness = 0.0;
+uniform float contrast = 1.0;
+uniform float gamma_val = 1.0;
 uniform vec2 hue_cos_sin = vec2(1.0, 0.0);
 uniform float saturation = 1.0;
 uniform float horiz_offset = 0.0;
 uniform float zoom = 1.0;
+
+vec3 apply_color_space_linear(vec3 lin, int cs) {
+	if (cs == 0) {
+		return lin;
+	}
+	vec3 c = max(lin, vec3(0.0));
+	if (cs == 1) {
+		// Rec.709 / BT.1886 gamma 2.4 mastering curve on sRGB 2.2 display.
+		return pow(c, vec3(2.4 / 2.2));
+	} else if (cs == 2) {
+		// DCI-P3 (D65) -> sRGB/Rec.709 gamut conversion.
+		vec3 m = vec3(
+			1.22494 * c.r - 0.22470 * c.g,
+			-0.04206 * c.r + 1.04190 * c.g,
+			-0.01964 * c.r - 0.07864 * c.g + 1.09790 * c.b
+		);
+		return clamp(m, vec3(0.0), vec3(1.0));
+	} else if (cs == 3) {
+		// sRGB/Rec.709 -> DCI-P3 (D65) gamut clamping for wide-gamut displays.
+		vec3 m = vec3(
+			0.82246 * c.r + 0.17754 * c.g,
+			0.03319 * c.r + 0.96681 * c.g,
+			0.01708 * c.r + 0.07240 * c.g + 0.91052 * c.b
+		);
+		return clamp(m, vec3(0.0), vec3(1.0));
+	} else if (cs == 4) {
+		// Rec.2020 -> sRGB gamut mapping + filmic HDR-to-SDR contrast curve.
+		vec3 r2020 = vec3(
+			1.66050 * c.r - 0.58765 * c.g - 0.07285 * c.b,
+			-0.12455 * c.r + 1.13290 * c.g - 0.00835 * c.b,
+			-0.01815 * c.r - 0.10058 * c.g + 1.11873 * c.b
+		);
+		vec3 mapped = clamp(mix(c, max(r2020, vec3(0.0)), 0.75), vec3(0.0), vec3(1.0));
+		mapped = pow(mapped, vec3(1.22));
+		return clamp((mapped * 1.25) / (vec3(1.0) + mapped * 0.25), vec3(0.0), vec3(1.0));
+	}
+	return lin;
+}
+
+vec3 apply_color_profile_srgb(vec3 c, int prof) {
+	c = clamp(c, vec3(0.0), vec3(1.0));
+	if (prof == 1) {
+		// Cinema: gentle filmic S-curve, richer blacks, subtle warm theater balance.
+		c = max(c - vec3(0.015), vec3(0.0)) / 0.985;
+		vec3 sc = c * c * (vec3(3.0) - 2.0 * c);
+		c = mix(c, sc, 0.30);
+		c *= vec3(1.03, 1.00, 0.95);
+		float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+		c = mix(vec3(luma), c, 1.06);
+	} else if (prof == 2) {
+		// Vivid: punchy contrast & vibrance-weighted saturation for LCD headsets.
+		c = (c - vec3(0.5)) * 1.12 + vec3(0.5);
+		c = clamp(c, vec3(0.0), vec3(1.0));
+		float maxc = max(c.r, max(c.g, c.b));
+		float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+		float vib = 1.24 - 0.12 * maxc;
+		c = mix(vec3(luma), c, vib);
+	} else if (prof == 3) {
+		// Warm (Eye Care): reduced blue light + gentle contrast.
+		c = (c - vec3(0.5)) * 0.96 + vec3(0.5);
+		c *= vec3(1.06, 0.99, 0.83);
+	} else if (prof == 4) {
+		// Cool (Crisp): cleaner whites + subtle clarity boost.
+		c = (c - vec3(0.5)) * 1.05 + vec3(0.5);
+		c *= vec3(0.94, 1.00, 1.07);
+	} else if (prof == 5) {
+		// Shadow Boost: lifts dark detail while preserving highlights.
+		float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+		float sh_w = pow(clamp(1.0 - luma, 0.0, 1.0), 1.4);
+		vec3 lifted = pow(max(c, vec3(0.0001)), vec3(0.78));
+		c = mix(c, lifted, sh_w * 0.85);
+	} else if (prof == 6) {
+		// B&W: high-contrast filmic monochrome.
+		float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+		float sc = luma * luma * (3.0 - 2.0 * luma);
+		c = vec3(mix(luma, sc, 0.25));
+	}
+	return clamp(c, vec3(0.0), vec3(1.0));
+}
 
 void fragment() {
 	int eye = VIEW_INDEX;
@@ -145,6 +228,22 @@ void fragment() {
 		col = col.bgr;
 	}
 	if (color_adjust) {
+		if (color_space != 0) {
+			col = apply_color_space_linear(col, color_space);
+		}
+		if (color_profile != 0 || abs(contrast - 1.0) > 0.001 || abs(gamma_val - 1.0) > 0.001) {
+			vec3 srgb = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
+			if (color_profile != 0) {
+				srgb = apply_color_profile_srgb(srgb, color_profile);
+			}
+			if (abs(contrast - 1.0) > 0.001) {
+				srgb = clamp((srgb - vec3(0.5)) * contrast + vec3(0.5), vec3(0.0), vec3(1.0));
+			}
+			if (abs(gamma_val - 1.0) > 0.001) {
+				srgb = pow(max(srgb, vec3(0.0)), vec3(1.0 / max(gamma_val, 0.1)));
+			}
+			col = pow(max(srgb, vec3(0.0)), vec3(2.2));
+		}
 		col = clamp(col + vec3(brightness * 0.65), 0.0, 1.0);
 		vec3 k = vec3(0.57735027);
 		col = col * hue_cos_sin.x + cross(k, col) * hue_cos_sin.y + k * dot(k, col) * (1.0 - hue_cos_sin.x);
@@ -491,17 +590,59 @@ func hide_all() -> void:
 		if n:
 			n.visible = false
 
-func set_video_adjustments(br: float, hue_deg: float, sat: float, h_off: float, z: float) -> void:
+var _cur_color_profile: int = 0
+var _cur_color_space: int = 0
+var _cur_brightness: float = 0.0
+var _cur_contrast: float = 1.0
+var _cur_gamma: float = 1.0
+var _cur_hue_deg: float = 0.0
+var _cur_saturation: float = 1.0
+
+func _update_color_adjust_flag() -> void:
 	if _mat == null:
 		return
-	var needs_color := absf(br) > 0.001 or absf(hue_deg) > 0.1 or absf(sat - 1.0) > 0.001
-	var hr := deg_to_rad(hue_deg)
+	var needs_color := (
+		_cur_color_profile != 0
+		or _cur_color_space != 0
+		or absf(_cur_brightness) > 0.001
+		or absf(_cur_contrast - 1.0) > 0.001
+		or absf(_cur_gamma - 1.0) > 0.001
+		or absf(_cur_hue_deg) > 0.1
+		or absf(_cur_saturation - 1.0) > 0.001
+	)
 	_mat.set_shader_parameter("color_adjust", needs_color)
+
+func set_video_color_profile(profile: int, space: int) -> void:
+	_cur_color_profile = clampi(profile, 0, 6)
+	_cur_color_space = clampi(space, 0, 4)
+	if _mat == null:
+		return
+	_mat.set_shader_parameter("color_profile", _cur_color_profile)
+	_mat.set_shader_parameter("color_space", _cur_color_space)
+	_update_color_adjust_flag()
+
+func set_video_contrast_gamma(ct: float, gm: float) -> void:
+	_cur_contrast = clampf(ct, 0.5, 2.0)
+	_cur_gamma = clampf(gm, 0.5, 2.0)
+	if _mat == null:
+		return
+	_mat.set_shader_parameter("contrast", _cur_contrast)
+	_mat.set_shader_parameter("gamma_val", _cur_gamma)
+	_update_color_adjust_flag()
+
+func set_video_adjustments(br: float, hue_deg: float, sat: float, h_off: float, z: float) -> void:
+	_cur_brightness = br
+	_cur_hue_deg = hue_deg
+	_cur_saturation = sat
+	if _mat == null:
+		return
+	var hr := deg_to_rad(hue_deg)
 	_mat.set_shader_parameter("brightness", br)
 	_mat.set_shader_parameter("hue_cos_sin", Vector2(cos(hr), sin(hr)))
 	_mat.set_shader_parameter("saturation", sat)
 	_mat.set_shader_parameter("horiz_offset", h_off)
 	_mat.set_shader_parameter("zoom", clampf(z, 0.5, 2.0))
+	_update_color_adjust_flag()
 
 func configure(
 	has_video: bool,

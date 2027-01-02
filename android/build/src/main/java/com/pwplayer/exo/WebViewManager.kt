@@ -39,10 +39,14 @@ import java.util.Locale
 class WebViewManager(
     private val activityProvider: () -> Activity?,
     private val onUrlChanged: (String) -> Unit,
-    private val onVideoLinkClicked: (String) -> Unit
+    private val onVideoLinkClicked: (String) -> Unit,
+    private val onPlexRequest: (String, String) -> Unit
 ) {
     companion object {
         private const val TAG = "WebViewManager"
+        private const val PLEX_PROMPT = "PWPLEX:"
+        private const val MAX_PLEX_FIELD_LENGTH = 8192
+        private val PLEX_REQUEST_ID = Regex("[A-Za-z0-9]{1,64}")
         const val DEFAULT_WIDTH = 1280
         const val DEFAULT_HEIGHT = 684
         private const val VIRTUAL_DPI = 160
@@ -66,6 +70,7 @@ class WebViewManager(
     private var downTimeMs: Long = 0L
     private var lastVideoLinkUrl: String = ""
     private var lastVideoLinkTimeMs: Long = 0L
+    private var plexHook = ""
 
     private fun isHttpUrl(url: String): Boolean {
         return url.startsWith("http://", ignoreCase = true) ||
@@ -301,6 +306,49 @@ class WebViewManager(
         view?.evaluateJavascript(selectPolyfillJs, null)
     }
 
+    fun setPlexHook(script: String) {
+        activityProvider()?.runOnUiThread {
+            if (plexHook.isNotEmpty() && script != plexHook) {
+                webView?.evaluateJavascript("window.__pwPlex && window.__pwPlex.dispose();", null)
+            }
+            plexHook = script
+            if (script.isNotEmpty()) webView?.evaluateJavascript(script, null)
+        }
+    }
+
+    fun plexResult(id: String, success: Boolean) {
+        if (!PLEX_REQUEST_ID.matches(id)) return
+        activityProvider()?.runOnUiThread {
+            if (plexHook.isEmpty()) return@runOnUiThread
+            webView?.evaluateJavascript(
+                "window.__pwPlex && window.__pwPlex.finish(${JSONObject.quote(id)}, $success);", null
+            )
+        }
+    }
+
+    private fun handlePlexPrompt(view: WebView?, frameUrl: String?, message: String?): Boolean {
+        if (plexHook.isEmpty() || view == null || view !== webView || frameUrl == null ||
+            message == null || !message.startsWith(PLEX_PROMPT) ||
+            message.length - PLEX_PROMPT.length !in 2..MAX_PLEX_FIELD_LENGTH
+        ) return false
+        // Trust only WebView's current top-level URL, never an origin supplied in the JSON.
+        // Both URLs are browser-serialized; compare the entire authority including the port.
+        val source = view.url ?: return false
+        if (source.length > MAX_PLEX_FIELD_LENGTH || frameUrl.length > MAX_PLEX_FIELD_LENGTH ||
+            !isHttpUrl(source) || !isHttpUrl(frameUrl)
+        ) return false
+        val top = Uri.parse(source)
+        val frame = Uri.parse(frameUrl)
+        if (top.host.isNullOrEmpty() || top.encodedUserInfo != null ||
+            !top.scheme.equals(frame.scheme, ignoreCase = true) ||
+            !top.encodedAuthority.equals(frame.encodedAuthority, ignoreCase = true)
+        ) return false
+        val payload = message.substring(PLEX_PROMPT.length)
+        if (!payload.startsWith('{') || !payload.endsWith('}')) return false
+        onPlexRequest(source, payload)
+        return true
+    }
+
     private inner class WebPresentation(
         outerContext: Context,
         display: Display
@@ -361,6 +409,7 @@ class WebViewManager(
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         installSelectPolyfill(view)
+                        if (plexHook.isNotEmpty()) view?.evaluateJavascript(plexHook, null)
                         if (!url.isNullOrBlank()) {
                             currentUrl = url
                             onUrlChanged(url)
@@ -397,13 +446,11 @@ class WebViewManager(
                 }
                 webChromeClient = object : WebChromeClient() {
                     override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-                        Log.i(TAG, "Suppressed JS alert: $message")
                         result?.confirm()
                         return true
                     }
 
                     override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-                        Log.i(TAG, "Suppressed JS confirm: $message")
                         result?.confirm()
                         return true
                     }
@@ -415,8 +462,11 @@ class WebViewManager(
                         defaultValue: String?,
                         result: JsPromptResult?
                     ): Boolean {
-                        Log.i(TAG, "Suppressed JS prompt: $message")
-                        result?.cancel()
+                        if (handlePlexPrompt(view, url, message)) {
+                            result?.confirm("ok")
+                        } else {
+                            result?.cancel()
+                        }
                         return true
                     }
 

@@ -1,6 +1,18 @@
 PW VR Player - Changelog
 ========================
 
+v1.7.0 (2027-01-01)
+-------------------
+WebView and Plex:
+- Open the in-VR browser on Windows using Microsoft Edge WebView2. The main panel stays hidden while browsing. Use the mouse and keyboard, or press Escape to return to the player.
+- On Windows and standalone headsets, use Resize > Size & Position to change the browser's dimensions, move it left/right or up/down, and adjust its distance.
+- Open Apps > plex.tv to browse Plex Web, or enter a local Plex server's /web address. Connect Plex with a PIN at plex.tv/link to hand supported videos to the native player. The link lasts for this session; turn off Native playback to keep using Plex Web.
+
+Picture controls and interface:
+- Added seven picture profiles, color-space options, and Contrast and Gamma controls to the Adjustment panel.
+- Grouped playback, projection, mode, stereo, Full/Half and Kiosk/PIN controls on the Player tab.
+- Reduced borders on Network and Local Files, with clearer multi-select checkboxes in Local Files.
+
 v1.6.0 (2027-01-01)
 -------------------
 USB OTG Support (Meta Quest 3, Pico & Android XR):

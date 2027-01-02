@@ -8,6 +8,8 @@ enum ProjectionMode { FLAT = 0, VR180 = 1, VR360 = 2 }
 enum FlatSubMode { FLAT = 0, CURVE = 1 }
 enum VR180SubMode { EQUIRECT = 0, FISHEYE = 1 }
 enum StereoMode { MONO = 0, SBS = 1, TB = 2, FS = 3 }
+enum ColorProfile { STANDARD = 0, CINEMA = 1, VIVID = 2, WARM = 3, COOL = 4, SHADOW_BOOST = 5, BW = 6 }
+enum ColorSpace { AUTO_SRGB = 0, REC709 = 1, DCIP3_TO_SRGB = 2, SRGB_TO_DCIP3 = 3, REC2020_HDR = 4 }
 enum MediaSource { NONE = 0, LOCAL = 1, SMB = 2, STREAM = 3, DLNA = 4 }
 enum PinPadMode { NONE = 0, SET_AND_ENTER_KIOSK = 1, UNLOCK_KIOSK = 2, SET_NEW_ONLY = 3, CHANGE_VERIFY_OLD = 4, CHANGE_ENTER_NEW = 5, CONFIRM_AND_ENTER_KIOSK = 6, CONFIRM_NEW_ONLY = 7 }
 
@@ -32,6 +34,10 @@ signal webview_url_changed(url: String)
 signal webview_video_link_clicked(url: String)
 signal webview_state_changed(is_open: bool)
 signal webview_curved_changed(is_curved: bool)
+signal webview_texture_updated(tex: Texture2D)
+signal webview_panel_size_changed(new_size: Vector2)
+signal webview_panel_curve_changed(curve_radius: float)
+signal webview_position_changed(dist: float, pitch_deg: float)
 signal ui_panel_size_changed(new_size: Vector2)
 signal ui_panel_curve_changed(curve_radius: float)
 signal environment_changed(passthrough_enabled: bool)
@@ -59,6 +65,7 @@ signal file_op_completed(result: Dictionary)
 @export var xr_camera: XRCamera3D
 @export var dark_dome: MeshInstance3D
 @export var ui_anchor: Node3D
+@export var webview_anchor: Node3D
 @export var adjustment_anchor: Node3D
 @export var pin_pad_anchor: Node3D
 @export var video_stage: Node3D
@@ -86,6 +93,7 @@ var _webview_curved: bool = false
 var _webview_surface_bound: bool = false
 var _last_webview_surface = null
 var _flat_ui_mesh: QuadMesh = null
+var _flat_webview_mesh: QuadMesh = null
 var _webview_size: Vector2 = Vector2(1.92, 1.14)
 var _webview_last_url: String = ""
 var _webview_initial_url_applied: bool = false
@@ -121,7 +129,11 @@ const SCREEN_POS_Y_DEFAULT_DEG := 0.0
 var screen_pos_y_deg: float = SCREEN_POS_Y_DEFAULT_DEG
 var alpha_pack_distance: float = 0.8
 var video_adjustments_enabled: bool = true
+var video_color_profile: int = ColorProfile.STANDARD
+var video_color_space: int = ColorSpace.AUTO_SRGB
 var video_brightness: float = 0.0
+var video_contrast: float = 1.0
+var video_gamma: float = 1.0
 var video_hue: float = 0.0
 var video_saturation: float = 1.0
 var video_horiz_offset: float = 0.0
@@ -163,6 +175,9 @@ const SubtitleParserScript := preload("res://scripts/subtitle_parser.gd")
 const I18nScript := preload("res://scripts/i18n.gd")
 const JellyfinClientScript := preload("res://scripts/jellyfin_client.gd")
 const DlnaClientScript := preload("res://scripts/dlna_client.gd")
+const PlexClientScript := preload("res://scripts/plex_client.gd")
+var plex := PlexClientScript.new()
+var _plex_opening: Dictionary = {}
 const WinVideoStageScript := preload("res://scripts/win_video_stage.gd")
 const WinMediaBridgeScript := preload("res://scripts/win_media_bridge.gd")
 const HeicSpatialParserScript := preload("res://scripts/heic_spatial_parser.gd")
@@ -247,6 +262,12 @@ var _dlna_play_seq: int = 0
 # Windows OpenXR native libmpv backend (used when running on Windows instead of Android ExoPlayer)
 var _win_player: Object = null
 var _win_stage: WinVideoStageScript = null
+var _win_wv_tex: ImageTexture = null
+var _win_wv_img: Image = null
+var _win_wv_last_seq: int = 0
+var _win_wv_surf_size: Vector2i = Vector2i(1280, 684)
+var _win_wv_buttons: int = 0
+var _win_wv_last_err: String = ""
 var _image_stage: WinVideoStageScript = null
 var _viewing_image: bool = false
 var _image_req_id: int = 0
@@ -295,6 +316,11 @@ func _ready() -> void:
 	_init_openxr()
 	_apply_overall_aa()
 	_init_subtitle_label()
+	plex.name = "PlexClient"
+	add_child(plex)
+	plex.hook_changed.connect(_set_plex_hook)
+	plex.stream_resolved.connect(_open_plex_stream)
+	plex.handoff_result.connect(_send_plex_result)
 	_init_jellyfin()
 	_init_emby()
 	_init_dlna()
@@ -381,7 +407,17 @@ func _load_view_settings() -> void:
 	flat_half_mode = bool(cfg.get_value("video", "flat_half_mode", flat_half_mode))
 	vr180_sub_mode = clampi(int(cfg.get_value("video", "vr180_sub_mode", vr180_sub_mode)), VR180SubMode.EQUIRECT, VR180SubMode.FISHEYE)
 	screen_pos_y_deg = clampf(float(cfg.get_value("video", "screen_pos_y_deg", screen_pos_y_deg)), SCREEN_POS_Y_MIN_DEG, SCREEN_POS_Y_MAX_DEG)
-	audio_delay_ms = clampi(int(cfg.get_value("video", "audio_delay_ms", audio_delay_ms)), AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS)
+	audio_delay_ms = clampi(int(cfg.get_value("adjustment", "audio_delay_ms", cfg.get_value("video", "audio_delay_ms", audio_delay_ms))), AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS)
+	video_adjustments_enabled = bool(cfg.get_value("adjustment", "enabled", video_adjustments_enabled))
+	video_color_profile = clampi(int(cfg.get_value("adjustment", "color_profile", video_color_profile)), ColorProfile.STANDARD, ColorProfile.BW)
+	video_color_space = clampi(int(cfg.get_value("adjustment", "color_space", video_color_space)), ColorSpace.AUTO_SRGB, ColorSpace.REC2020_HDR)
+	video_brightness = clampf(float(cfg.get_value("adjustment", "brightness", video_brightness)), -0.5, 0.5)
+	video_contrast = clampf(float(cfg.get_value("adjustment", "contrast", video_contrast)), 0.5, 2.0)
+	video_gamma = clampf(float(cfg.get_value("adjustment", "gamma", video_gamma)), 0.5, 2.0)
+	video_hue = clampf(float(cfg.get_value("adjustment", "hue", video_hue)), -180.0, 180.0)
+	video_saturation = clampf(float(cfg.get_value("adjustment", "saturation", video_saturation)), 0.0, 2.0)
+	video_horiz_offset = clampf(float(cfg.get_value("adjustment", "horiz_offset", video_horiz_offset)), -0.10, 0.10)
+	video_zoom = clampf(float(cfg.get_value("adjustment", "zoom", video_zoom)), 0.5, 2.0)
 	alpha_pack_distance = clampf(float(cfg.get_value("video", "alpha_pack_distance", alpha_pack_distance)), 0.6, 1.5)
 	stereo_mode = clampi(int(cfg.get_value("video", "stereo_mode", stereo_mode)), StereoMode.MONO, StereoMode.FS)
 	subtitle_size = clampf(float(cfg.get_value("subtitle", "size", subtitle_size)), 0.5, 2.0)
@@ -391,7 +427,10 @@ func _load_view_settings() -> void:
 	var wv_w := clampf(float(cfg.get_value("webview", "width", DEFAULT_UI_SIZE.x)), WEBVIEW_MIN_SIZE.x, WEBVIEW_MAX_SIZE.x)
 	var wv_h := clampf(float(cfg.get_value("webview", "height", DEFAULT_UI_SIZE.y)), WEBVIEW_MIN_SIZE.y, WEBVIEW_MAX_SIZE.y)
 	_webview_size = Vector2(wv_w, wv_h)
+	_wv_drag_dist = clampf(float(cfg.get_value("webview", "distance", _wv_drag_dist)), 0.85, 4.0)
 	_webview_last_url = str(cfg.get_value("webview", "last_url", "")).strip_edges()
+	if is_sensitive_web_url(_webview_last_url):
+		_webview_last_url = ""
 	_webview_curved = bool(cfg.get_value("webview", "curved", false))
 	language = I18nScript.normalize_lang(str(cfg.get_value("ui", "language", "en")))
 	show_images = bool(cfg.get_value("ui", "show_images", true))
@@ -403,6 +442,8 @@ func _load_view_settings() -> void:
 	var saved_pin := str(cfg.get_value("kiosk", "pin", "")).strip_edges()
 	kiosk_pin = saved_pin if _is_valid_pin(saved_pin) else ""
 	_last_video_key = str(cfg.get_value("resume", "media_key", "")).strip_edges()
+	if _last_video_key.begins_with("url:") and is_sensitive_web_url(_last_video_key):
+		_last_video_key = ""
 	_last_video_pos_ms = maxi(0, int(cfg.get_value("resume", "position_ms", 0)))
 	_last_video_dur_ms = maxi(0, int(cfg.get_value("resume", "duration_ms", 0)))
 
@@ -414,6 +455,17 @@ func _save_view_settings() -> void:
 	cfg.set_value("video", "vr180_sub_mode", vr180_sub_mode)
 	cfg.set_value("video", "screen_pos_y_deg", screen_pos_y_deg)
 	cfg.set_value("video", "audio_delay_ms", audio_delay_ms)
+	cfg.set_value("adjustment", "enabled", video_adjustments_enabled)
+	cfg.set_value("adjustment", "color_profile", video_color_profile)
+	cfg.set_value("adjustment", "color_space", video_color_space)
+	cfg.set_value("adjustment", "brightness", video_brightness)
+	cfg.set_value("adjustment", "contrast", video_contrast)
+	cfg.set_value("adjustment", "gamma", video_gamma)
+	cfg.set_value("adjustment", "hue", video_hue)
+	cfg.set_value("adjustment", "saturation", video_saturation)
+	cfg.set_value("adjustment", "horiz_offset", video_horiz_offset)
+	cfg.set_value("adjustment", "zoom", video_zoom)
+	cfg.set_value("adjustment", "audio_delay_ms", audio_delay_ms)
 	cfg.set_value("video", "alpha_pack_distance", alpha_pack_distance)
 	cfg.set_value("video", "stereo_mode", stereo_mode)
 	cfg.set_value("subtitle", "size", subtitle_size)
@@ -421,6 +473,7 @@ func _save_view_settings() -> void:
 	cfg.set_value("subtitle", "color", subtitle_color_key)
 	cfg.set_value("webview", "width", _webview_size.x)
 	cfg.set_value("webview", "height", _webview_size.y)
+	cfg.set_value("webview", "distance", _wv_drag_dist)
 	cfg.set_value("webview", "last_url", _webview_last_url)
 	cfg.set_value("webview", "curved", _webview_curved)
 	cfg.set_value("ui", "language", language)
@@ -672,6 +725,7 @@ func _init_exo_plugin() -> void:
 		_exo_plugin.connect("audio_tracks_changed", _on_audio_tracks_changed)
 		_exo_plugin.connect("webview_url_changed", _on_webview_url_changed)
 		_exo_plugin.connect("webview_video_link_clicked", _on_webview_video_link_clicked)
+		_exo_plugin.connect("webview_plex_request", _on_plex_request, CONNECT_DEFERRED)
 		_exo_plugin.connect("image_ready", _on_android_image_ready)
 		_exo_plugin.connect("dlna_locations_ready", _on_android_dlna_locations_ready)
 		_exo_plugin.connect("file_search_results_ready", _on_android_file_search_ready)
@@ -679,6 +733,7 @@ func _init_exo_plugin() -> void:
 		_exo_plugin.connect("usb_volumes_changed", _on_android_usb_volumes_changed)
 		_exo_plugin.connect("permission_result", _on_permission_result)
 		print("PWExoPlayer native Android plugin ready")
+		_apply_video_adjustments()
 		_apply_audio_delay()
 		if _exo_plugin.hasStoragePermission():
 			_exo_plugin.listLocalDirectory("")
@@ -703,6 +758,7 @@ func _init_win_player() -> void:
 				if layer:
 					layer.visible = false
 			print("PWWinPlayer native Windows libmpv backend ready")
+			_apply_video_adjustments()
 			_apply_audio_delay()
 
 func _get_active_position_ms() -> int:
@@ -834,12 +890,18 @@ func _on_win_auto_sub_loaded(req_id: int, sub_name: String, content: String) -> 
 	_on_smb_sub_loaded(sub_name, content, "")
 
 func _process(delta: float) -> void:
+	if plex.timed_out():
+		plex.finish_handoff(false, not _plex_opening.is_empty())
 	if _exo_plugin != null and not _surfaces_bound:
 		_bind_active_surfaces(false)
 	if _exo_plugin != null and _webview_open:
 		_bind_webview_surface(false)
 	if _win_player != null:
 		_poll_win_player()
+		if _webview_open:
+			if ui_anchor != null and ui_anchor.visible:
+				ui_anchor.visible = false
+			_poll_win_webview()
 
 	if _ui_auto_hide_armed and _has_video_loaded and (is_playing or _viewing_image) and playback_state == "ready":
 		_ui_auto_hide_armed = false
@@ -871,6 +933,8 @@ func _process(delta: float) -> void:
 			if vr_ui and vr_ui.has_method("update_timeline"):
 				vr_ui.update_timeline(pos_ms, dur_ms, playing)
 			timeline_updated.emit(pos_ms, dur_ms, playing)
+			if plex.active() and playback_state == "ready":
+				plex.report("playing" if playing else "paused", pos_ms, dur_ms)
 		if _has_video_loaded and is_playing and not _viewing_image and _pending_resume_seek_ms == 0:
 			_resume_save_timer += delta
 			if _resume_save_timer >= 3.0:
@@ -1233,9 +1297,9 @@ func _on_static_image_loaded(req_id: int, res: Dictionary) -> void:
 		vr_ui.update_timeline(0, 0, false)
 	status_message.emit(_tr("status_ready", [current_title]))
 
-func load_video(path_or_url: String, display_name: String = "") -> void:
+func load_video(path_or_url: String, display_name: String = "", plex_item: Dictionary = {}) -> void:
 	if not _loading_jellyfin_item:
-		_stop_jellyfin_session()
+		_stop_server_session()
 	_folder_playlist.clear()
 	_folder_playlist_index = -1
 	_clear_active_smb_info()
@@ -1246,8 +1310,8 @@ func load_video(path_or_url: String, display_name: String = "") -> void:
 	_has_video_loaded = true
 	_arm_ui_auto_hide()
 	current_title = display_name if not display_name.is_empty() else path_or_url.get_file()
-	_auto_detect_format(current_title)
-	if is_image_path(current_title) or is_image_path(path_or_url):
+	_auto_detect_format(current_title + " " + str(plex_item.get("filename", "")) if not plex_item.is_empty() else current_title)
+	if plex_item.is_empty() and (is_image_path(current_title) or is_image_path(path_or_url)):
 		var req_id := _begin_image_load_common()
 		if _exo_plugin:
 			_exo_plugin.closeVideo()
@@ -1260,7 +1324,11 @@ func load_video(path_or_url: String, display_name: String = "") -> void:
 			_load_image_from_path_async(req_id, path_or_url)
 		return
 	_cancel_active_image_mode()
-	_prepare_video_resume("url:" + path_or_url.strip_edges())
+	# Never persist signed playback URLs. Commit the Plex media key only on ready.
+	if not plex_item.is_empty() or is_sensitive_web_url(path_or_url):
+		_prepare_video_resume("")
+	else:
+		_prepare_video_resume("url:" + path_or_url.strip_edges())
 	_apply_projection_visibility()
 	video_info_updated.emit(current_title, video_width, video_height)
 	status_message.emit("Loading: " + current_title)
@@ -1277,7 +1345,7 @@ func load_video(path_or_url: String, display_name: String = "") -> void:
 		status_message.emit("Desktop preview cannot run ExoPlayer. Deploy to Quest 3 to play: " + current_title)
 
 func load_local_video(uri_or_path: String, display_name: String = "", file_path: String = "", rel_folder: String = "") -> void:
-	_stop_jellyfin_session()
+	_stop_server_session()
 	_clear_active_smb_info()
 	_clear_subtitle()
 	_clear_audio_tracks()
@@ -1465,7 +1533,7 @@ func close_video() -> void:
 	_pending_resume_seek_ms = 0
 	_cancel_ui_auto_hide()
 	_cancel_active_image_mode()
-	_stop_jellyfin_session()
+	_stop_server_session()
 	_clear_active_smb_info()
 	_clear_active_local_info()
 	_clear_subtitle()
@@ -1501,7 +1569,7 @@ func close_video() -> void:
 	_desired_passthrough = true
 	_apply_environment(true)
 	_apply_overall_aa()
-	if OS.get_name() == "Windows" and (not kiosk_mode_active) and ui_anchor != null and not ui_anchor.visible:
+	if OS.get_name() == "Windows" and (not kiosk_mode_active) and (not _webview_open) and ui_anchor != null and not ui_anchor.visible:
 		show_ui()
 	video_closed.emit()
 	status_message.emit(_tr("status_video_closed"))
@@ -1529,45 +1597,85 @@ func set_alpha_pack_distance(val: float) -> void:
 	player_controls_synced.emit()
 
 func _apply_video_adjustments() -> void:
+	var prof := video_color_profile if video_adjustments_enabled else ColorProfile.STANDARD
+	var cs := video_color_space if video_adjustments_enabled else ColorSpace.AUTO_SRGB
 	var br := video_brightness if video_adjustments_enabled else 0.0
+	var ct := video_contrast if video_adjustments_enabled else 1.0
+	var gm := video_gamma if video_adjustments_enabled else 1.0
 	var hu := video_hue if video_adjustments_enabled else 0.0
 	var sa := video_saturation if video_adjustments_enabled else 1.0
 	var ho := video_horiz_offset if video_adjustments_enabled else 0.0
 	var zm := video_zoom if video_adjustments_enabled else 1.0
 	if _exo_plugin:
+		_exo_plugin.setVideoColorProfile(prof, cs)
+		_exo_plugin.setVideoContrastGamma(ct, gm)
 		_exo_plugin.setVideoAdjustments(br, hu, sa, ho, zm)
 	if _win_stage != null:
+		_win_stage.set_video_color_profile(prof, cs)
+		_win_stage.set_video_contrast_gamma(ct, gm)
 		_win_stage.set_video_adjustments(br, hu, sa, ho, zm)
 	if _image_stage != null:
+		_image_stage.set_video_color_profile(prof, cs)
+		_image_stage.set_video_contrast_gamma(ct, gm)
 		_image_stage.set_video_adjustments(br, hu, sa, ho, zm)
 
 func set_video_adjustments_enabled(enabled: bool) -> void:
 	video_adjustments_enabled = enabled
+	_save_view_settings()
+	_apply_video_adjustments()
+	player_controls_synced.emit()
+
+func set_video_color_profile(profile: int) -> void:
+	video_color_profile = clampi(profile, ColorProfile.STANDARD, ColorProfile.BW)
+	_save_view_settings()
+	_apply_video_adjustments()
+	player_controls_synced.emit()
+
+func set_video_color_space(space: int) -> void:
+	video_color_space = clampi(space, ColorSpace.AUTO_SRGB, ColorSpace.REC2020_HDR)
+	_save_view_settings()
 	_apply_video_adjustments()
 	player_controls_synced.emit()
 
 func set_video_brightness(val: float) -> void:
 	video_brightness = clampf(val, -0.5, 0.5)
+	_save_view_settings()
+	_apply_video_adjustments()
+	player_controls_synced.emit()
+
+func set_video_contrast(val: float) -> void:
+	video_contrast = clampf(val, 0.5, 2.0)
+	_save_view_settings()
+	_apply_video_adjustments()
+	player_controls_synced.emit()
+
+func set_video_gamma(val: float) -> void:
+	video_gamma = clampf(val, 0.5, 2.0)
+	_save_view_settings()
 	_apply_video_adjustments()
 	player_controls_synced.emit()
 
 func set_video_hue(val: float) -> void:
 	video_hue = clampf(val, -180.0, 180.0)
+	_save_view_settings()
 	_apply_video_adjustments()
 	player_controls_synced.emit()
 
 func set_video_saturation(val: float) -> void:
 	video_saturation = clampf(val, 0.0, 2.0)
+	_save_view_settings()
 	_apply_video_adjustments()
 	player_controls_synced.emit()
 
 func set_video_horiz_offset(val: float) -> void:
 	video_horiz_offset = clampf(val, -0.10, 0.10)
+	_save_view_settings()
 	_apply_video_adjustments()
 	player_controls_synced.emit()
 
 func set_video_zoom(val: float) -> void:
 	video_zoom = clampf(val, 0.5, 2.0)
+	_save_view_settings()
 	_apply_video_adjustments()
 	player_controls_synced.emit()
 
@@ -1584,7 +1692,11 @@ func set_audio_delay_ms(delay_ms: int) -> void:
 	player_controls_synced.emit()
 
 func reset_video_adjustments() -> void:
+	video_color_profile = ColorProfile.STANDARD
+	video_color_space = ColorSpace.AUTO_SRGB
 	video_brightness = 0.0
+	video_contrast = 1.0
+	video_gamma = 1.0
 	video_hue = 0.0
 	video_saturation = 1.0
 	video_horiz_offset = 0.0
@@ -1909,6 +2021,8 @@ func center_ui() -> void:
 	_save_view_settings()
 	if ui_anchor:
 		_apply_ui_position_at_pitch(yaw)
+	if webview_anchor and webview_anchor.visible:
+		_apply_webview_position_at_pitch(yaw)
 	if adjustment_anchor and adjustment_anchor.visible:
 		_apply_adjustment_position_at_pitch(yaw)
 	if pin_pad_anchor and pin_pad_anchor.visible:
@@ -1918,9 +2032,10 @@ func center_ui() -> void:
 	else:
 		status_message.emit(_tr("status_video_recentered"))
 
-func _arm_ui_auto_hide() -> void:
-	playback_state = "buffering"
-	_win_last_state = "buffering"
+func _arm_ui_auto_hide(loading := true) -> void:
+	if loading:
+		playback_state = "buffering"
+		_win_last_state = "buffering"
 	_ui_auto_hide_armed = true
 	_ui_auto_hide_countdown_active = false
 	_ui_auto_hide_elapsed = 0.0
@@ -1942,24 +2057,28 @@ func hide_ui() -> void:
 	_cancel_ui_auto_hide()
 	if ui_anchor:
 		ui_anchor.visible = false
-		if _webview_open and _exo_plugin:
-			_exo_plugin.webViewSetVisible(false)
 	_apply_overall_aa()
 
 func show_ui() -> void:
 	_cancel_ui_auto_hide()
+	if OS.get_name() == "Windows" and _webview_open:
+		if ui_anchor:
+			ui_anchor.visible = false
+		return
 	if kiosk_mode_active:
 		open_pin_pad(PinPadMode.UNLOCK_KIOSK)
 		return
 	if ui_anchor:
 		ui_anchor.visible = true
 		_place_ui_in_front_of_head()
-		if _webview_open and _exo_plugin:
-			_exo_plugin.webViewSetVisible(true)
 	_apply_overall_aa()
 
 func toggle_ui() -> void:
 	_cancel_ui_auto_hide()
+	if OS.get_name() == "Windows" and _webview_open:
+		if ui_anchor:
+			ui_anchor.visible = false
+		return
 	if kiosk_mode_active:
 		if is_pin_pad_open():
 			close_pin_pad()
@@ -1971,8 +2090,6 @@ func toggle_ui() -> void:
 		ui_anchor.visible = will_show
 		if will_show:
 			_place_ui_in_front_of_head()
-		if _webview_open and _exo_plugin:
-			_exo_plugin.webViewSetVisible(will_show)
 	_apply_overall_aa()
 
 func _apply_ui_position_at_pitch(yaw: float) -> void:
@@ -1981,9 +2098,32 @@ func _apply_ui_position_at_pitch(yaw: float) -> void:
 	var head_pos := xr_camera.global_position
 	var flat_fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
 	var dist := clampf(_wv_drag_dist, 0.75, 4.0)
+	if _webview_open and webview_anchor != null and webview_anchor.visible:
+		dist = maxf(0.75, dist - 0.14)
 	var arc_dir := flat_fwd * cos(ui_vertical_pitch) + Vector3.UP * sin(ui_vertical_pitch)
 	ui_anchor.global_position = head_pos + arc_dir * dist
 	ui_anchor.look_at(head_pos, Vector3.UP, true)
+
+func _apply_webview_position_at_pitch(yaw: float) -> void:
+	if xr_camera == null or webview_anchor == null:
+		return
+	var head_pos := xr_camera.global_position
+	var flat_fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
+	var dist := clampf(_wv_drag_dist, 0.85, 4.0)
+	var arc_dir := flat_fwd * cos(ui_vertical_pitch) + Vector3.UP * sin(ui_vertical_pitch)
+	webview_anchor.global_position = head_pos + arc_dir * dist
+	webview_anchor.look_at(head_pos, Vector3.UP, true)
+	webview_position_changed.emit(dist, rad_to_deg(ui_vertical_pitch))
+
+func _place_webview_in_front_of_head() -> void:
+	if xr_camera == null or webview_anchor == null:
+		return
+	var cam_fwd := -xr_camera.global_transform.basis.z
+	cam_fwd.y = 0.0
+	if cam_fwd.length_squared() < 0.001:
+		cam_fwd = Vector3.FORWARD
+	var yaw := atan2(-cam_fwd.x, -cam_fwd.z)
+	_apply_webview_position_at_pitch(yaw)
 
 func nudge_horizontal_position(delta_deg: float) -> void:
 	# delta_deg < 0 = move Left (+yaw), delta_deg > 0 = move Right (-yaw).
@@ -2000,6 +2140,14 @@ func nudge_horizontal_position(delta_deg: float) -> void:
 			_apply_adjustment_position_at_pitch(new_yaw)
 		if pin_pad_anchor and pin_pad_anchor.visible:
 			_apply_pin_pad_position_at_pitch(new_yaw)
+	elif webview_anchor != null and webview_anchor.visible:
+		if xr_camera == null:
+			return
+		var head_pos := xr_camera.global_position
+		var rel := webview_anchor.global_position - head_pos
+		var horiz := Vector3(rel.x, 0.0, rel.z)
+		var cur_yaw := atan2(-horiz.x, -horiz.z) if horiz.length_squared() > 0.0001 else 0.0
+		_apply_webview_position_at_pitch(cur_yaw - deg_to_rad(delta_deg))
 	elif _has_video_loaded and video_stage != null:
 		var rot := video_stage.global_rotation
 		rot.y -= deg_to_rad(delta_deg)
@@ -2021,6 +2169,16 @@ func nudge_vertical_position(delta_deg: float) -> void:
 			_apply_adjustment_position_at_pitch(cur_yaw)
 		if pin_pad_anchor and pin_pad_anchor.visible:
 			_apply_pin_pad_position_at_pitch(cur_yaw)
+	elif webview_anchor != null and webview_anchor.visible:
+		if xr_camera == null:
+			return
+		var head_pos := xr_camera.global_position
+		var rel := webview_anchor.global_position - head_pos
+		var horiz := Vector3(rel.x, 0.0, rel.z)
+		var cur_yaw := atan2(-horiz.x, -horiz.z) if horiz.length_squared() > 0.0001 else 0.0
+		ui_vertical_pitch = clampf(ui_vertical_pitch + deg_to_rad(delta_deg), deg_to_rad(-75.0), deg_to_rad(75.0))
+		_save_view_settings()
+		_apply_webview_position_at_pitch(cur_yaw)
 	elif _has_video_loaded:
 		set_screen_pos_y(screen_pos_y_deg + delta_deg)
 
@@ -2253,14 +2411,19 @@ func handle_surface_drag(pointer: Node, dragging: bool, _origin: Vector3, forwar
 	if dir.length_squared() < 0.001:
 		return
 
-	var dragging_ui := ui_anchor != null and ui_anchor.visible and (_webview_open or not is_playing)
+	var dragging_wv := webview_anchor != null and webview_anchor.visible and (ui_anchor == null or not ui_anchor.visible)
+	var dragging_ui := dragging_wv or (ui_anchor != null and ui_anchor.visible and not is_playing)
 	if _drag_owner == null:
 		_drag_owner = pointer
 		_drag_is_webview = dragging_ui
 		_drag_start_dir = dir
 		if _drag_is_webview:
+			var target_node: Node3D = webview_anchor if dragging_wv else ui_anchor
+			if target_node == null:
+				_drag_owner = null
+				return
 			var head_pos := xr_camera.global_position
-			var rel := ui_anchor.global_position - head_pos
+			var rel := target_node.global_position - head_pos
 			_wv_drag_dist = clampf(rel.length(), 0.75, 4.0)
 			var horiz := Vector3(rel.x, 0.0, rel.z)
 			if horiz.length_squared() < 0.001:
@@ -2286,14 +2449,15 @@ func handle_surface_drag(pointer: Node, dragging: bool, _origin: Vector3, forwar
 	var d_pitch := cur_pitch - start_pitch
 
 	if _drag_is_webview:
-		if ui_anchor == null:
+		var target_node: Node3D = webview_anchor if dragging_wv else ui_anchor
+		if target_node == null:
 			return
 		var head_pos := xr_camera.global_position
 		var new_pitch := clampf(_wv_drag_start_pitch + d_pitch, deg_to_rad(-75.0), deg_to_rad(75.0))
 		ui_vertical_pitch = new_pitch
 		var arc_dir := _wv_drag_horiz_dir * cos(new_pitch) + Vector3.UP * sin(new_pitch)
-		ui_anchor.global_position = head_pos + arc_dir * _wv_drag_dist
-		ui_anchor.look_at(head_pos, Vector3.UP, true)
+		target_node.global_position = head_pos + arc_dir * _wv_drag_dist
+		target_node.look_at(head_pos, Vector3.UP, true)
 		return
 
 	if video_stage == null:
@@ -2304,7 +2468,7 @@ func handle_surface_drag(pointer: Node, dragging: bool, _origin: Vector3, forwar
 	video_stage.global_rotation = Vector3(new_pitch, _drag_start_yaw, 0.0)
 
 func quit_app() -> void:
-	_stop_jellyfin_session()
+	_stop_server_session()
 	set_webview_open(false)
 	if _exo_plugin:
 		_exo_plugin.releasePlayer()
@@ -2472,7 +2636,7 @@ func dlna_play(
 	var my_seq := _dlna_play_seq
 	if _dlna_sub_http != null:
 		_dlna_sub_http.cancel_request()
-	_stop_jellyfin_session()
+	_stop_server_session()
 	_clear_active_smb_info()
 	_clear_active_local_info()
 	_clear_subtitle()
@@ -2593,7 +2757,7 @@ func emby_connect(url_in: String, user_in: String, pass_in: String, enable_auto:
 
 func emby_disconnect() -> void:
 	if _active_cast_client == _emby:
-		_stop_jellyfin_session()
+		_stop_server_session()
 	if _emby:
 		_emby.disconnect_from_server()
 
@@ -2618,7 +2782,7 @@ func jellyfin_connect(url_in: String, user_in: String, pass_in: String, enable_a
 
 func jellyfin_disconnect() -> void:
 	if _active_cast_client == _jellyfin:
-		_stop_jellyfin_session()
+		_stop_server_session()
 	if _jellyfin:
 		_jellyfin.disconnect_from_server()
 
@@ -2626,7 +2790,11 @@ func jellyfin_set_auto_connect(enabled: bool) -> void:
 	if _jellyfin:
 		_jellyfin.set_auto_connect(enabled)
 
-func _stop_jellyfin_session() -> void:
+func _stop_server_session() -> void:
+	if plex.active():
+		var duration := _get_active_duration_ms()
+		var pos_ms := duration if playback_state == "ended" and duration > 0 else _get_active_position_ms()
+		plex.report("stopped", pos_ms, duration, true)
 	if _jf_item_id.is_empty():
 		return
 	var pos := _get_active_position_ms()
@@ -2648,7 +2816,7 @@ func _on_cast_play_requested(client: JellyfinClientScript, payload: Dictionary) 
 	var title := str(payload.get("title", "Emby Video" if is_emby else "Jellyfin Video"))
 	if _webview_open:
 		set_webview_open(false)
-	_stop_jellyfin_session()
+	_stop_server_session()
 
 	_active_cast_client = client
 	_jf_item_id = str(payload.get("item_id", ""))
@@ -2760,16 +2928,144 @@ func set_webview_curved(curved: bool) -> void:
 	_webview_curved = curved
 	_save_view_settings()
 	if _webview_open:
-		if webview_quad:
-			webview_quad.visible = not _webview_curved
-		if webview_cylinder:
-			webview_cylinder.visible = _webview_curved
+		if _exo_plugin != null:
+			if webview_quad:
+				webview_quad.visible = not _webview_curved
+			if webview_cylinder:
+				webview_cylinder.visible = _webview_curved
 		_webview_surface_bound = false
-		apply_ui_panel_size(_webview_size, true)
+		apply_webview_panel_size(_webview_size, true)
 	webview_curved_changed.emit(_webview_curved)
+
+func get_webview_size() -> Vector2:
+	return _webview_size
+
+func adjust_webview_size(dw: float, dh: float) -> void:
+	_webview_size = Vector2(
+		clampf(_webview_size.x + dw, WEBVIEW_MIN_SIZE.x, WEBVIEW_MAX_SIZE.x),
+		clampf(_webview_size.y + dh, WEBVIEW_MIN_SIZE.y, WEBVIEW_MAX_SIZE.y)
+	)
+	apply_webview_panel_size(_webview_size, true)
+	_save_view_settings()
+
+func reset_webview_size() -> void:
+	_webview_size = DEFAULT_UI_SIZE
+	apply_webview_panel_size(_webview_size, true)
+	_save_view_settings()
+
+func get_webview_distance() -> float:
+	return clampf(_wv_drag_dist, 0.85, 4.0)
+
+func get_webview_pitch_deg() -> float:
+	return rad_to_deg(ui_vertical_pitch)
+
+func adjust_webview_position(delta_yaw_deg: float, delta_pitch_deg: float, delta_dist: float = 0.0) -> void:
+	if xr_camera == null or webview_anchor == null:
+		return
+	var head_pos := xr_camera.global_position
+	var rel := webview_anchor.global_position - head_pos
+	var horiz := Vector3(rel.x, 0.0, rel.z)
+	var cur_yaw := atan2(-horiz.x, -horiz.z) if horiz.length_squared() > 0.0001 else 0.0
+	var new_yaw := cur_yaw - deg_to_rad(delta_yaw_deg)
+	if absf(delta_pitch_deg) > 0.0001:
+		ui_vertical_pitch = clampf(ui_vertical_pitch + deg_to_rad(delta_pitch_deg), deg_to_rad(-75.0), deg_to_rad(75.0))
+	if absf(delta_dist) > 0.0001:
+		_wv_drag_dist = clampf(_wv_drag_dist + delta_dist, 0.85, 4.0)
+	_apply_webview_position_at_pitch(new_yaw)
+	_save_view_settings()
+
+func reset_webview_position() -> void:
+	ui_vertical_pitch = -0.18
+	_wv_drag_dist = 1.65
+	_place_webview_in_front_of_head()
+	_save_view_settings()
 
 func get_webview_last_url() -> String:
 	return _webview_last_url
+
+func get_win_webview_texture() -> ImageTexture:
+	return _win_wv_tex
+
+func _set_plex_hook(script: String) -> void:
+	if _exo_plugin:
+		_exo_plugin.webViewSetPlexHook(script)
+	elif _win_player and _win_player.has_method("webview_set_plex_hook"):
+		_win_player.call("webview_set_plex_hook", script)
+
+func _on_plex_request(source: String, payload: String) -> void:
+	if _webview_open and not kiosk_mode_active and not _has_video_loaded:
+		plex.handle_click(source, payload)
+
+func _open_plex_stream(item: Dictionary) -> void:
+	if not _webview_open or kiosk_mode_active or _has_video_loaded or not (_exo_plugin or _win_player):
+		plex.finish_handoff(false)
+		return
+	_plex_opening = item
+	# Keep the original Play click suspended until the decoder is ready.
+	load_video(item.url, item.title, item)
+
+func _send_plex_result(id: String, accepted: bool) -> void:
+	# A cancelled or failed in-flight open must not leave a second player running.
+	if not _plex_opening.is_empty():
+		_plex_opening = {}
+		close_video()
+	if _exo_plugin:
+		_exo_plugin.webViewPlexResult(id, accepted)
+	elif _win_player and _win_player.has_method("webview_plex_result"):
+		_win_player.call("webview_plex_result", id, accepted)
+
+func _commit_plex_stream() -> void:
+	var item := _plex_opening
+	_plex_opening = {}
+	_prepare_video_resume(item.media_key)
+	_pending_resume_seek_ms = item.offset
+	plex.begin_session(item)
+	plex.finish_handoff(true)
+	set_webview_open(false)
+	if vr_ui:
+		vr_ui._select_tab(0)
+	show_ui()
+	_arm_ui_auto_hide(false)
+
+func _poll_win_webview() -> void:
+	if _win_player == null:
+		return
+	var u := str(_win_player.call("webview_pop_url_changed"))
+	while not u.is_empty():
+		_on_webview_url_changed(u)
+		u = str(_win_player.call("webview_pop_url_changed"))
+	var vlink := str(_win_player.call("webview_pop_video_link"))
+	while not vlink.is_empty():
+		_on_webview_video_link_clicked(vlink)
+		vlink = str(_win_player.call("webview_pop_video_link"))
+	if plex.enabled and _win_player.has_method("webview_pop_plex_request"):
+		var raw := str(_win_player.call("webview_pop_plex_request"))
+		if not raw.is_empty():
+			var event: Variant = JSON.parse_string(raw)
+			if event is Dictionary and event.get("source") is String and event.get("payload") is String:
+				_on_plex_request(event.source, event.payload)
+	var st := str(_win_player.call("webview_get_status"))
+	if st.begins_with("error:") and st != _win_wv_last_err:
+		_win_wv_last_err = st
+		status_message.emit("WebView: " + st)
+	var seq := int(_win_player.call("webview_get_frame_seq"))
+	if seq <= 0 or seq == _win_wv_last_seq:
+		return
+	_win_wv_last_seq = seq
+	var w := int(_win_player.call("webview_get_frame_width"))
+	var h := int(_win_player.call("webview_get_frame_height"))
+	if w <= 0 or h <= 0:
+		return
+	var bytes: PackedByteArray = _win_player.call("webview_get_frame_rgba")
+	if bytes.size() != w * h * 4:
+		return
+	if _win_wv_img == null or _win_wv_img.get_width() != w or _win_wv_img.get_height() != h:
+		_win_wv_img = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, bytes)
+		_win_wv_tex = ImageTexture.create_from_image(_win_wv_img)
+		webview_texture_updated.emit(_win_wv_tex)
+	else:
+		_win_wv_img.set_data(w, h, false, Image.FORMAT_RGBA8, bytes)
+		_win_wv_tex.update(_win_wv_img)
 
 func _compute_webview_surface_size(size_m: Vector2) -> Vector2i:
 	var clamped := Vector2(
@@ -2782,6 +3078,8 @@ func _compute_webview_surface_size(size_m: Vector2) -> Vector2i:
 	return Vector2i(vp_w, web_vp_h)
 
 func get_webview_surface_size() -> Vector2i:
+	if _exo_plugin == null and _win_player != null:
+		return _win_wv_surf_size
 	var active_layer := _get_active_webview_layer()
 	if active_layer:
 		return active_layer.android_surface_size
@@ -2841,36 +3139,32 @@ func _build_curved_ui_mesh(size_m: Vector2, radius: float) -> ArrayMesh:
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	return mesh
 
-func apply_ui_panel_size(size_m: Vector2, sync_android_surface: bool) -> void:
+func apply_webview_panel_size(size_m: Vector2, sync_surface: bool) -> void:
 	var clamped := Vector2(
 		clampf(size_m.x, WEBVIEW_MIN_SIZE.x, WEBVIEW_MAX_SIZE.x),
 		clampf(size_m.y, WEBVIEW_MIN_SIZE.y, WEBVIEW_MAX_SIZE.y)
 	)
 	var vp_w := clampi((int(round(clamped.x / 0.0015)) / 2) * 2, 736, 2048)
 	var vp_h := clampi((int(round(clamped.y / 0.0015)) / 2) * 2, 480, 1440)
-	if not _webview_open:
-		clamped = DEFAULT_UI_SIZE
-		vp_w = DEFAULT_UI_VP_SIZE.x
-		vp_h = DEFAULT_UI_VP_SIZE.y
+	var curved_now := _webview_open and _webview_curved and (webview_cylinder != null or _win_player != null)
 
-	var curved_now := _webview_open and _webview_curved and webview_cylinder != null
-	if ui_anchor:
-		var panel_mesh := ui_anchor.get_node_or_null("UIPanelMesh") as MeshInstance3D
+	if webview_anchor:
+		var panel_mesh := webview_anchor.get_node_or_null("WebViewPanelMesh") as MeshInstance3D
 		if panel_mesh:
-			if _flat_ui_mesh == null:
+			if _flat_webview_mesh == null:
 				if panel_mesh.mesh is QuadMesh:
-					_flat_ui_mesh = panel_mesh.mesh as QuadMesh
+					_flat_webview_mesh = panel_mesh.mesh as QuadMesh
 				else:
-					_flat_ui_mesh = QuadMesh.new()
+					_flat_webview_mesh = QuadMesh.new()
 			if curved_now:
 				panel_mesh.mesh = _build_curved_ui_mesh(clamped, WEBVIEW_CURVE_RADIUS)
 			else:
-				_flat_ui_mesh.size = clamped
-				if panel_mesh.mesh != _flat_ui_mesh:
-					panel_mesh.mesh = _flat_ui_mesh
-		var ui_vp := ui_anchor.get_node_or_null("UISubViewport") as SubViewport
-		if ui_vp and ui_vp.size != Vector2i(vp_w, vp_h):
-			ui_vp.size = Vector2i(vp_w, vp_h)
+				_flat_webview_mesh.size = clamped
+				if panel_mesh.mesh != _flat_webview_mesh:
+					panel_mesh.mesh = _flat_webview_mesh
+		var wv_vp := webview_anchor.get_node_or_null("WebViewSubViewport") as SubViewport
+		if wv_vp and wv_vp.size != Vector2i(vp_w, vp_h):
+			wv_vp.size = Vector2i(vp_w, vp_h)
 
 	var bar_m := WEBVIEW_BAR_PX * (clamped.y / float(vp_h))
 	var web_h_m := maxf(0.20, clamped.y - bar_m)
@@ -2885,27 +3179,32 @@ func apply_ui_panel_size(size_m: Vector2, sync_android_surface: bool) -> void:
 		webview_cylinder.aspect_ratio = (cyl_r * cyl_angle) / web_h_m
 		webview_cylinder.position = Vector3(0.0, -bar_m * 0.5, WEBVIEW_CURVE_RADIUS)
 
-	var active_layer := _get_active_webview_layer()
-	if active_layer and sync_android_surface and _webview_open:
+	if sync_surface and _webview_open:
 		var web_vp_h := maxi(128, ((vp_h - int(WEBVIEW_BAR_PX)) / 2) * 2)
 		var target_surf := Vector2i(vp_w, web_vp_h)
-		if active_layer.android_surface_size != target_surf:
-			active_layer.android_surface_size = target_surf
-			_webview_surface_bound = false
-		_bind_webview_surface(true)
+		if _exo_plugin != null:
+			var active_layer := _get_active_webview_layer()
+			if active_layer:
+				if active_layer.android_surface_size != target_surf:
+					active_layer.android_surface_size = target_surf
+					_webview_surface_bound = false
+				_bind_webview_surface(true)
+		elif _win_player != null:
+			_win_wv_surf_size = target_surf
+			_win_player.call("webview_resize", target_surf.x, target_surf.y)
 
-	ui_panel_size_changed.emit(clamped)
-	ui_panel_curve_changed.emit(WEBVIEW_CURVE_RADIUS if curved_now else 0.0)
+	webview_panel_size_changed.emit(clamped)
+	webview_panel_curve_changed.emit(WEBVIEW_CURVE_RADIUS if curved_now else 0.0)
 
 func handle_webview_resize(pointer: Node, resizing: bool, edge: Vector2i, ray_origin: Vector3, ray_forward: Vector3) -> void:
-	if not _webview_open or ui_anchor == null:
+	if not _webview_open or webview_anchor == null:
 		if _resize_owner == pointer:
 			_resize_owner = null
 		return
 	if not resizing:
 		if _resize_owner == pointer:
 			_resize_owner = null
-			apply_ui_panel_size(_webview_size, true)
+			apply_webview_panel_size(_webview_size, true)
 			_save_view_settings()
 		return
 
@@ -2913,7 +3212,7 @@ func handle_webview_resize(pointer: Node, resizing: bool, edge: Vector2i, ray_or
 		_resize_owner = pointer
 		_resize_edge = edge
 		_resize_start_size = _webview_size
-		_resize_start_xf = ui_anchor.global_transform
+		_resize_start_xf = webview_anchor.global_transform
 		var hit0 := _project_ray_to_plane(ray_origin, ray_forward, _resize_start_xf)
 		if not hit0.hit:
 			_resize_owner = null
@@ -2938,12 +3237,12 @@ func handle_webview_resize(pointer: Node, resizing: bool, edge: Vector2i, ray_or
 	var dw := new_w - _resize_start_size.x
 	var dh := new_h - _resize_start_size.y
 	var shift := _resize_start_xf.basis.x * (float(_resize_edge.x) * dw * 0.5) + _resize_start_xf.basis.y * (float(_resize_edge.y) * dh * 0.5)
-	ui_anchor.global_position = _resize_start_xf.origin + shift
+	webview_anchor.global_position = _resize_start_xf.origin + shift
 	_webview_size = Vector2(new_w, new_h)
-	apply_ui_panel_size(_webview_size, false)
+	apply_webview_panel_size(_webview_size, false)
 
 func _project_ray_to_plane(origin: Vector3, direction: Vector3, plane_xf: Transform3D) -> Dictionary:
-	if _webview_open and _webview_curved and webview_cylinder != null:
+	if _webview_open and _webview_curved and (webview_cylinder != null or _win_player != null):
 		var inv_xf := plane_xf.affine_inverse()
 		var ro := inv_xf * origin
 		var rd := ((inv_xf * (origin + direction)) - ro).normalized()
@@ -2981,75 +3280,145 @@ func _project_ray_to_plane(origin: Vector3, direction: Vector3, plane_xf: Transf
 	return { "hit": true, "local": Vector2(hit_local.x, hit_local.y) }
 
 func set_webview_open(open: bool) -> void:
+	if not open:
+		plex.cancel_handoff()
+	_webview_open = open
 	if open and _has_video_loaded:
 		close_video()
-	_webview_open = open
 	if not open and _resize_owner != null:
 		_save_view_settings()
 	_resize_owner = null
 	_drag_owner = null
 	_drag_is_webview = false
-	if webview_quad:
-		webview_quad.visible = open and not _webview_curved
-	if webview_cylinder:
-		webview_cylinder.visible = open and _webview_curved
+	_win_wv_buttons = 0
+	if webview_anchor:
+		webview_anchor.visible = open
+	if _exo_plugin != null:
+		if webview_quad:
+			webview_quad.visible = open and not _webview_curved
+		if webview_cylinder:
+			webview_cylinder.visible = open and _webview_curved
+	else:
+		if webview_quad:
+			webview_quad.visible = false
+		if webview_cylinder:
+			webview_cylinder.visible = false
 	if open:
+		_place_webview_in_front_of_head()
+		# Keep Main UI independent: hide Main UI in VR so WebView isn't overlapped (Windows desktop window still shows ONLY Main UI).
+		if ui_anchor:
+			ui_anchor.visible = false
 		if not _webview_initial_url_applied:
 			_webview_initial_url_applied = true
 			if not _webview_last_url.is_empty():
 				if _exo_plugin:
 					_exo_plugin.webViewLoadUrl(_webview_last_url)
+				elif _win_player:
+					_win_player.call("webview_load_url", _webview_last_url)
 				webview_url_changed.emit(_webview_last_url)
 		_webview_surface_bound = false
-		apply_ui_panel_size(_webview_size, true)
+		apply_webview_panel_size(_webview_size, true)
 	else:
-		apply_ui_panel_size(DEFAULT_UI_SIZE, false)
+		if (not kiosk_mode_active) and (not _has_video_loaded) and ui_anchor != null and not ui_anchor.visible:
+			ui_anchor.visible = true
+			_place_ui_in_front_of_head()
 	if _exo_plugin:
 		_exo_plugin.webViewSetVisible(open)
+	elif _win_player:
+		_win_player.call("webview_set_visible", open)
 	webview_state_changed.emit(open)
 
+static func is_sensitive_web_url(url: String) -> bool:
+	var lower := url.uri_decode().to_lower()
+	return "x-plex-token" in lower or "plex.tv/auth" in lower or "plex.tv/api/v2/pins" in lower
+
 func webview_load_url(url: String) -> void:
+	plex.cancel_handoff()
 	var trimmed := url.strip_edges()
-	if not trimmed.is_empty() and trimmed != "about:blank":
+	if not trimmed.is_empty() and trimmed != "about:blank" and not is_sensitive_web_url(trimmed):
 		_webview_last_url = trimmed
 		_save_view_settings()
 	_webview_initial_url_applied = true
 	if _exo_plugin:
 		_exo_plugin.webViewLoadUrl(trimmed)
+	elif _win_player:
+		_win_player.call("webview_load_url", trimmed)
 	else:
 		webview_url_changed.emit(trimmed)
 
 func webview_go_back() -> void:
+	plex.cancel_handoff()
 	if _exo_plugin:
 		_exo_plugin.webViewGoBack()
+	elif _win_player:
+		_win_player.call("webview_go_back")
 
 func webview_go_forward() -> void:
+	plex.cancel_handoff()
 	if _exo_plugin:
 		_exo_plugin.webViewGoForward()
+	elif _win_player:
+		_win_player.call("webview_go_forward")
 
 func webview_reload() -> void:
+	plex.cancel_handoff()
 	if _exo_plugin:
 		_exo_plugin.webViewReload()
+	elif _win_player:
+		_win_player.call("webview_reload")
 
 func webview_touch(action: int, x: float, y: float) -> void:
 	if _exo_plugin:
 		_exo_plugin.webViewTouch(action, x, y)
+	elif _win_player:
+		if action == 0:
+			_win_wv_buttons |= 1
+		elif action == 2:
+			_win_wv_buttons &= ~1
+		_win_player.call("webview_mouse_event", action, x, y, _win_wv_buttons)
+
+func webview_mouse_move(x: float, y: float) -> void:
+	if _win_player:
+		_win_player.call("webview_mouse_event", 1, x, y, _win_wv_buttons)
+
+func webview_right_click(pressed: bool, x: float, y: float) -> void:
+	if _win_player:
+		if pressed:
+			_win_wv_buttons |= 2
+			_win_player.call("webview_mouse_event", 3, x, y, _win_wv_buttons)
+		else:
+			_win_wv_buttons &= ~2
+			_win_player.call("webview_mouse_event", 4, x, y, _win_wv_buttons)
 
 func webview_scroll(delta_y: float, x: float = 640.0, y: float = 342.0) -> void:
 	if _exo_plugin:
 		_exo_plugin.webViewScroll(delta_y, x, y)
+	elif _win_player:
+		_win_player.call("webview_scroll", delta_y, x, y)
 
 func webview_inject_text(text: String) -> void:
-	if _exo_plugin and not text.is_empty():
+	if text.is_empty():
+		return
+	if _exo_plugin:
 		_exo_plugin.webViewInjectText(text)
+	elif _win_player:
+		_win_player.call("webview_inject_text", text)
+
+func webview_send_key(vk: int, key_name: String, code_name: String, modifiers: int = 0) -> void:
+	if _win_player:
+		_win_player.call("webview_send_key", vk, key_name, code_name, modifiers)
 
 func webview_backspace() -> void:
 	if _exo_plugin:
 		_exo_plugin.webViewBackspace()
+	elif _win_player:
+		_win_player.call("webview_send_key", 8, "Backspace", "Backspace", 0)
 
 func webview_enter() -> void:
 	if _exo_plugin:
 		_exo_plugin.webViewEnter()
+	elif _win_player:
+		_win_player.call("webview_send_key", 13, "Enter", "Enter", 0)
 
 func handle_stick_horizontal(delta_ms: int) -> void:
 	if _webview_open and (ui_anchor == null or ui_anchor.visible):
@@ -3060,19 +3429,29 @@ func handle_stick_horizontal(delta_ms: int) -> void:
 func webview_arrow_key(direction: int) -> void:
 	if _exo_plugin:
 		_exo_plugin.webViewArrowKey(-1 if direction < 0 else 1)
+	elif _win_player:
+		if direction < 0:
+			_win_player.call("webview_send_key", 37, "ArrowLeft", "ArrowLeft", 0)
+		else:
+			_win_player.call("webview_send_key", 39, "ArrowRight", "ArrowRight", 0)
 
 func webview_clear_input() -> void:
 	if _exo_plugin:
 		_exo_plugin.webViewClearInput()
+	elif _win_player:
+		_win_player.call("webview_clear_input")
 
 func _on_webview_url_changed(url: String) -> void:
 	var trimmed := url.strip_edges()
-	if not trimmed.is_empty() and trimmed != "about:blank" and trimmed != _webview_last_url:
+	if trimmed != _webview_last_url:
+		plex.cancel_handoff()
+	if not trimmed.is_empty() and trimmed != "about:blank" and trimmed != _webview_last_url and not is_sensitive_web_url(trimmed):
 		_webview_last_url = trimmed
 		_save_view_settings()
 	webview_url_changed.emit(url)
 
 func _on_webview_video_link_clicked(url: String) -> void:
+	plex.cancel_handoff()
 	var trimmed := url.strip_edges()
 	if trimmed.is_empty():
 		return
@@ -3115,6 +3494,8 @@ func recenter_view() -> void:
 
 	if ui_anchor:
 		_apply_ui_position_at_pitch(yaw)
+	if webview_anchor and webview_anchor.visible:
+		_apply_webview_position_at_pitch(yaw)
 	if adjustment_anchor and adjustment_anchor.visible:
 		_apply_adjustment_position_at_pitch(yaw)
 	if pin_pad_anchor and pin_pad_anchor.visible:
@@ -3142,6 +3523,8 @@ func _on_playback_state_changed(state: String) -> void:
 	if state == "buffering":
 		status_message.emit(_tr("status_buffering"))
 	elif state == "ready":
+		if not _plex_opening.is_empty():
+			_commit_plex_stream()
 		status_message.emit(_tr("status_ready", [current_title]))
 		if not _jf_item_id.is_empty() and _jf_pending_seek_ms > 0:
 			var target_ms := _jf_pending_seek_ms
@@ -3151,12 +3534,15 @@ func _on_playback_state_changed(state: String) -> void:
 		elif _pending_resume_seek_ms > 0:
 			_try_apply_pending_resume_seek()
 	elif state == "ended":
+		if not _plex_opening.is_empty():
+			plex.finish_handoff(false, true)
+			return
 		if (not looping_enabled) and (not _active_media_key.is_empty()) and _active_media_key == _last_video_key:
 			_last_video_pos_ms = 0
 			_save_view_settings()
 			last_played_changed.emit(_last_video_key)
 		status_message.emit(_tr("status_ended"))
-		_stop_jellyfin_session()
+		_stop_server_session()
 
 func _on_is_playing_changed(playing: bool) -> void:
 	is_playing = playing
@@ -3171,6 +3557,8 @@ func _on_is_playing_changed(playing: bool) -> void:
 		_cancel_ui_auto_hide()
 	_apply_overall_aa()
 	state_updated.emit(playback_state, playing)
+	if plex.active() and playback_state == "ready":
+		plex.report("playing" if playing else "paused", _get_active_position_ms(), _get_active_duration_ms(), true)
 	if not _jf_item_id.is_empty() and _active_cast_client != null:
 		_jf_last_pos_ms = _get_active_position_ms()
 		_active_cast_client.report_playback_progress(
@@ -3179,6 +3567,13 @@ func _on_is_playing_changed(playing: bool) -> void:
 		)
 
 func _on_player_error(msg: String) -> void:
+	if not _plex_opening.is_empty():
+		plex.finish_handoff(false, true)
+		return
+	if plex.active() or is_sensitive_web_url(msg):
+		_stop_server_session()
+		status_message.emit(_tr("plex_player_error"))
+		return
 	status_message.emit(_tr("status_error", [msg]))
 
 func _on_permission_result(granted: bool) -> void:
@@ -3239,7 +3634,7 @@ func smb_list(server_input: String, username: String, password: String, share: S
 	_exo_plugin.smbList(server_input, username, password, share, rel_path)
 
 func smb_play(server_input: String, username: String, password: String, share: String, rel_path: String, display_name: String) -> void:
-	_stop_jellyfin_session()
+	_stop_server_session()
 	_clear_active_local_info()
 	_clear_subtitle()
 	_clear_audio_tracks()

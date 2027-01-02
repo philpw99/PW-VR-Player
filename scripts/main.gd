@@ -3,8 +3,9 @@ extends Node3D
 const HandPalmMenuScript := preload("res://scripts/hand_palm_menu.gd")
 const AdjustmentPanelUIScript := preload("res://scripts/adjustment_panel_ui.gd")
 const PinPadUIScript := preload("res://scripts/pin_pad_ui.gd")
-const ADJ_VIEWPORT_SIZE := Vector2i(700, 496)
-const ADJ_PANEL_SIZE := Vector2(0.96, 0.68)
+const WebViewPanelUIScript := preload("res://scripts/webview_panel_ui.gd")
+const ADJ_VIEWPORT_SIZE := Vector2i(700, 646)
+const ADJ_PANEL_SIZE := Vector2(0.96, 0.886)
 const PIN_VIEWPORT_SIZE := Vector2i(440, 540)
 const PIN_PANEL_SIZE := Vector2(0.62, 0.76)
 
@@ -34,8 +35,10 @@ var _win_desktop_pin_rect: TextureRect = null
 var _win_vr_mouse_cursor: TextureRect = null
 var _win_vr_adj_cursor: TextureRect = null
 var _win_vr_pin_cursor: TextureRect = null
+var _win_vr_wv_cursor: TextureRect = null
 var _win_mouse_in_adj: bool = false
 var _win_mouse_in_pin: bool = false
+var _win_mouse_in_wv: bool = false
 var _adj_anchor: Node3D = null
 var _adj_viewport: SubViewport = null
 var _adj_ui: Control = null
@@ -44,6 +47,10 @@ var _pin_anchor: Node3D = null
 var _pin_viewport: SubViewport = null
 var _pin_ui: Control = null
 var _pin_panel_mesh: MeshInstance3D = null
+var _wv_anchor: Node3D = null
+var _wv_viewport: SubViewport = null
+var _wv_ui: Control = null
+var _wv_panel_mesh: MeshInstance3D = null
 var _win_ctrl_idle_timer: float = 0.0
 var _win_ctrls_hidden: bool = false
 var _win_desktop_mouse_timer: float = 0.0
@@ -100,6 +107,8 @@ func _ready() -> void:
 		_win_mouse_exit_hide_timer = -1.0
 		if _win_vr_mouse_cursor:
 			_win_vr_mouse_cursor.visible = false
+		if _win_vr_wv_cursor:
+			_win_vr_wv_cursor.visible = false
 		player_controller.notify_user_button_or_pinch()
 	)
 	right_pointer.primary_pressed.connect(player_controller.toggle_play_pause)
@@ -120,24 +129,34 @@ func _ready() -> void:
 		_win_mouse_exit_hide_timer = -1.0
 		if _win_vr_mouse_cursor:
 			_win_vr_mouse_cursor.visible = false
+		if _win_vr_wv_cursor:
+			_win_vr_wv_cursor.visible = false
 		player_controller.notify_user_button_or_pinch()
 	)
 
-	# Keep XRPointer bounds, curve state, and WebView border-resize state synced with PlayerController.
-	player_controller.ui_panel_size_changed.connect(func(sz: Vector2):
-		left_pointer.ui_panel_size = sz
-		right_pointer.ui_panel_size = sz
+	# Keep XRPointer WebView bounds, curve state, and border-resize state synced with PlayerController.
+	player_controller.webview_panel_size_changed.connect(func(sz: Vector2):
+		left_pointer.webview_panel_size = sz
+		right_pointer.webview_panel_size = sz
 	)
-	player_controller.ui_panel_curve_changed.connect(func(curve_r: float):
-		left_pointer.ui_curve_radius = curve_r
-		right_pointer.ui_curve_radius = curve_r
+	player_controller.webview_panel_curve_changed.connect(func(curve_r: float):
+		left_pointer.webview_curve_radius = curve_r
+		right_pointer.webview_curve_radius = curve_r
 	)
 	player_controller.webview_state_changed.connect(func(is_open: bool):
 		left_pointer.webview_resize_enabled = is_open
 		right_pointer.webview_resize_enabled = is_open
+		if is_open:
+			if _win_vr_mouse_cursor:
+				_win_vr_mouse_cursor.visible = false
+		else:
+			_win_mouse_in_wv = false
+			if _win_vr_wv_cursor:
+				_win_vr_wv_cursor.visible = false
 	)
 
-	# Create standalone right-side 3D Video Adjustment window & standalone 3D PIN keypad window.
+	# Create standalone 3D WebView, right-side Video Adjustment, and PIN keypad windows.
+	_setup_webview_window()
 	_setup_adjustment_window()
 	_setup_pin_pad_window()
 
@@ -302,8 +321,8 @@ func _setup_windows_desktop_player_window() -> void:
 		_win_desktop_adj_rect.visible = player_controller.is_adjustment_open()
 		_win_desktop_adj_rect.anchor_left = 0.47
 		_win_desktop_adj_rect.anchor_right = 0.99
-		_win_desktop_adj_rect.anchor_top = 0.08
-		_win_desktop_adj_rect.anchor_bottom = 0.70
+		_win_desktop_adj_rect.anchor_top = 0.04
+		_win_desktop_adj_rect.anchor_bottom = 0.76
 		_win_desktop_layer.add_child(_win_desktop_adj_rect)
 		_win_desktop_adj_rect.gui_input.connect(_on_desktop_adj_gui_input)
 		_win_desktop_adj_rect.mouse_exited.connect(func():
@@ -390,6 +409,19 @@ func _setup_windows_desktop_player_window() -> void:
 		_win_vr_pin_cursor.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_win_vr_pin_cursor.visible = false
 		pin_cursor_layer.add_child(_win_vr_pin_cursor)
+
+	if _wv_viewport != null:
+		var wv_cursor_layer := CanvasLayer.new()
+		wv_cursor_layer.name = "VRWebViewMouseCursorLayer"
+		wv_cursor_layer.layer = 100
+		_wv_viewport.add_child(wv_cursor_layer)
+
+		_win_vr_wv_cursor = TextureRect.new()
+		_win_vr_wv_cursor.name = "VRWebViewMouseCursor"
+		_win_vr_wv_cursor.texture = cursor_tex
+		_win_vr_wv_cursor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_win_vr_wv_cursor.visible = false
+		wv_cursor_layer.add_child(_win_vr_wv_cursor)
 
 	_setup_win_seek_hud()
 
@@ -662,6 +694,7 @@ func _on_desktop_mouse_active(vp_pos: Vector2) -> void:
 	_win_mouse_in_window = true
 	_win_mouse_in_adj = false
 	_win_mouse_in_pin = false
+	_win_mouse_in_wv = false
 	_win_mouse_exit_hide_timer = -1.0
 	_win_desktop_mouse_timer = WIN_DESKTOP_MOUSE_PRIORITY_SEC
 	if left_pointer:
@@ -672,6 +705,8 @@ func _on_desktop_mouse_active(vp_pos: Vector2) -> void:
 		_win_vr_adj_cursor.visible = false
 	if _win_vr_pin_cursor:
 		_win_vr_pin_cursor.visible = false
+	if _win_vr_wv_cursor:
+		_win_vr_wv_cursor.visible = false
 	if _win_vr_mouse_cursor:
 		_win_vr_mouse_cursor.position = vp_pos - Vector2(2.0, 2.0)
 		_win_vr_mouse_cursor.modulate = Color.WHITE
@@ -679,10 +714,35 @@ func _on_desktop_mouse_active(vp_pos: Vector2) -> void:
 	if player_controller != null and ui_anchor != null and ui_anchor.visible:
 		player_controller.notify_user_button_or_pinch()
 
+func _on_desktop_wv_mouse_active(wv_vp_pos: Vector2) -> void:
+	_win_mouse_in_window = true
+	_win_mouse_in_adj = false
+	_win_mouse_in_pin = false
+	_win_mouse_in_wv = true
+	_win_mouse_exit_hide_timer = -1.0
+	_win_desktop_mouse_timer = WIN_DESKTOP_MOUSE_PRIORITY_SEC
+	if left_pointer:
+		left_pointer.desktop_mouse_priority = true
+	if right_pointer:
+		right_pointer.desktop_mouse_priority = true
+	if _win_vr_mouse_cursor:
+		_win_vr_mouse_cursor.visible = false
+	if _win_vr_adj_cursor:
+		_win_vr_adj_cursor.visible = false
+	if _win_vr_pin_cursor:
+		_win_vr_pin_cursor.visible = false
+	if _win_vr_wv_cursor:
+		_win_vr_wv_cursor.position = wv_vp_pos - Vector2(2.0, 2.0)
+		_win_vr_wv_cursor.modulate = Color.WHITE
+		_win_vr_wv_cursor.visible = (_wv_anchor != null and _wv_anchor.visible)
+	if player_controller != null:
+		player_controller.notify_user_button_or_pinch()
+
 func _on_desktop_adj_mouse_active(adj_vp_pos: Vector2) -> void:
 	_win_mouse_in_window = true
 	_win_mouse_in_adj = true
 	_win_mouse_in_pin = false
+	_win_mouse_in_wv = false
 	_win_mouse_exit_hide_timer = -1.0
 	_win_desktop_mouse_timer = WIN_DESKTOP_MOUSE_PRIORITY_SEC
 	if left_pointer:
@@ -693,6 +753,8 @@ func _on_desktop_adj_mouse_active(adj_vp_pos: Vector2) -> void:
 		_win_vr_mouse_cursor.visible = false
 	if _win_vr_pin_cursor:
 		_win_vr_pin_cursor.visible = false
+	if _win_vr_wv_cursor:
+		_win_vr_wv_cursor.visible = false
 	if _win_vr_adj_cursor:
 		_win_vr_adj_cursor.position = adj_vp_pos - Vector2(2.0, 2.0)
 		_win_vr_adj_cursor.modulate = Color.WHITE
@@ -704,6 +766,7 @@ func _on_desktop_pin_mouse_active(pin_vp_pos: Vector2) -> void:
 	_win_mouse_in_window = true
 	_win_mouse_in_adj = false
 	_win_mouse_in_pin = true
+	_win_mouse_in_wv = false
 	_win_mouse_exit_hide_timer = -1.0
 	_win_desktop_mouse_timer = WIN_DESKTOP_MOUSE_PRIORITY_SEC
 	if left_pointer:
@@ -714,6 +777,8 @@ func _on_desktop_pin_mouse_active(pin_vp_pos: Vector2) -> void:
 		_win_vr_mouse_cursor.visible = false
 	if _win_vr_adj_cursor:
 		_win_vr_adj_cursor.visible = false
+	if _win_vr_wv_cursor:
+		_win_vr_wv_cursor.visible = false
 	if _win_vr_pin_cursor:
 		_win_vr_pin_cursor.position = pin_vp_pos - Vector2(2.0, 2.0)
 		_win_vr_pin_cursor.modulate = Color.WHITE
@@ -725,6 +790,7 @@ func _on_desktop_mouse_exited() -> void:
 	if not _is_windows:
 		return
 	_win_mouse_in_window = false
+	_win_mouse_in_wv = false
 	_update_win_outside_mouse_cursor()
 	var has_video := player_controller != null and player_controller._has_video_loaded
 	if has_video and ui_anchor != null and ui_anchor.visible:
@@ -779,6 +845,28 @@ func _update_win_outside_mouse_cursor() -> void:
 			_win_vr_pin_cursor.visible = true
 		return
 
+	# While WebView is active in VR on Windows (Main UI stays hidden), keep mouse cursor visible/clamped on WebView!
+	var wv_open := _wv_anchor != null and _wv_anchor.visible and _wv_viewport != null and _win_vr_wv_cursor != null
+	if wv_open:
+		if _win_vr_mouse_cursor:
+			_win_vr_mouse_cursor.visible = false
+		if not _win_mouse_in_wv and not _win_mouse_in_adj and not _win_mouse_in_pin and _win_desktop_tex_rect != null:
+			var norm := Vector2(
+				(screen_mouse.x - win_pos.x) / maxf(1.0, win_size.x),
+				(screen_mouse.y - win_pos.y) / maxf(1.0, win_size.y)
+			)
+			var rect_local := norm * _win_desktop_tex_rect.size
+			var wmapped := _desktop_pos_to_rect_vp(_win_desktop_tex_rect, _wv_viewport, rect_local)
+			var wvp: Vector2 = wmapped["pos"]
+			var wsz := Vector2(_wv_viewport.size)
+			_win_vr_wv_cursor.position = Vector2(
+				clampf(wvp.x - 2.0, 0.0, maxf(0.0, wsz.x - 20.0)),
+				clampf(wvp.y - 2.0, 0.0, maxf(0.0, wsz.y - 24.0))
+			)
+			_win_vr_wv_cursor.modulate = Color.WHITE if bool(wmapped["inside"]) else Color(1.0, 0.84, 0.36, 0.96)
+			_win_vr_wv_cursor.visible = true
+		return
+
 	if _win_vr_mouse_cursor == null or ui_viewport == null or _win_desktop_tex_rect == null:
 		return
 	if ui_anchor == null or not ui_anchor.visible:
@@ -792,6 +880,64 @@ func _update_win_outside_mouse_cursor() -> void:
 	_win_vr_mouse_cursor.position = res["draw_pos"]
 	_win_vr_mouse_cursor.modulate = Color.WHITE if bool(res["inside"]) else Color(1.0, 0.84, 0.36, 0.96)
 	_win_vr_mouse_cursor.visible = true
+
+func _setup_webview_window() -> void:
+	_wv_anchor = Node3D.new()
+	_wv_anchor.name = "WebViewAnchor"
+	_wv_anchor.visible = false
+	add_child(_wv_anchor)
+
+	_wv_viewport = SubViewport.new()
+	_wv_viewport.name = "WebViewSubViewport"
+	_wv_viewport.size = Vector2i(1280, 760)
+	_wv_viewport.transparent_bg = true
+	_wv_viewport.handle_input_locally = false
+	_wv_viewport.gui_embed_subwindows = true
+	_wv_viewport.msaa_2d = Viewport.MSAA_2X
+	_wv_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_wv_anchor.add_child(_wv_viewport)
+
+	_wv_ui = WebViewPanelUIScript.new()
+	_wv_ui.name = "WebViewPanelUI"
+	_wv_viewport.add_child(_wv_ui)
+	_wv_ui.attach_controller(player_controller)
+
+	_wv_panel_mesh = MeshInstance3D.new()
+	_wv_panel_mesh.name = "WebViewPanelMesh"
+	_wv_panel_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var quad := QuadMesh.new()
+	quad.size = Vector2(1.92, 1.14)
+	_wv_panel_mesh.mesh = quad
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	mat.albedo_texture = _wv_viewport.get_texture()
+	mat.render_priority = 10
+	_wv_panel_mesh.material_override = mat
+	_wv_anchor.add_child(_wv_panel_mesh)
+
+	# Reparent Android OpenXR WebView composition layers onto the independent WebViewAnchor.
+	if player_controller.webview_quad and player_controller.webview_quad.get_parent() != _wv_anchor:
+		if player_controller.webview_quad.get_parent():
+			player_controller.webview_quad.get_parent().remove_child(player_controller.webview_quad)
+		_wv_anchor.add_child(player_controller.webview_quad)
+	if player_controller.webview_cylinder and player_controller.webview_cylinder.get_parent() != _wv_anchor:
+		if player_controller.webview_cylinder.get_parent():
+			player_controller.webview_cylinder.get_parent().remove_child(player_controller.webview_cylinder)
+		_wv_anchor.add_child(player_controller.webview_cylinder)
+
+	player_controller.webview_anchor = _wv_anchor
+	left_pointer.webview_panel_node = _wv_anchor
+	left_pointer.webview_viewport = _wv_viewport
+	left_pointer.webview_panel_size = player_controller.get_webview_size()
+	right_pointer.webview_panel_node = _wv_anchor
+	right_pointer.webview_viewport = _wv_viewport
+	right_pointer.webview_panel_size = player_controller.get_webview_size()
+	left_pointer.webview_control_hit_test = _wv_ui.is_webview_control_at
+	right_pointer.webview_control_hit_test = _wv_ui.is_webview_control_at
+	left_pointer.webview_scroll_updated.connect(_wv_ui.scroll_by_stick)
+	right_pointer.webview_scroll_updated.connect(_wv_ui.scroll_by_stick)
 
 func _setup_adjustment_window() -> void:
 	_adj_anchor = Node3D.new()
@@ -1002,6 +1148,44 @@ func _on_desktop_ui_gui_input(event: InputEvent) -> void:
 			player_controller.show_ui()
 			_win_desktop_tex_rect.accept_event()
 		return
+	# On Windows while WebView is active, Main UI stays hidden in VR until WebView closes.
+	# Route desktop mouse movement, clicks, right-clicks, and wheel directly to the VR WebView
+	# and display the virtual mouse cursor inside WebViewSubViewport (desktop window stays Main UI only).
+	var wv_active := player_controller != null and player_controller.is_webview_open() and _wv_viewport != null
+	if wv_active:
+		if event is InputEventMouseButton:
+			var mb_wv := event as InputEventMouseButton
+			var mapped_wv := _desktop_pos_to_rect_vp(_win_desktop_tex_rect, _wv_viewport, mb_wv.position)
+			if not bool(mapped_wv["inside"]) and mb_wv.pressed:
+				return
+			_on_desktop_wv_mouse_active(mapped_wv["pos"])
+			if mb_wv.pressed and mb_wv.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+				var pre_mm_wv := InputEventMouseMotion.new()
+				pre_mm_wv.position = mapped_wv["pos"]
+				pre_mm_wv.global_position = mapped_wv["pos"]
+				_wv_viewport.push_input(pre_mm_wv)
+			var fwd_wv := mb_wv.duplicate() as InputEventMouseButton
+			fwd_wv.position = mapped_wv["pos"]
+			fwd_wv.global_position = mapped_wv["pos"]
+			_wv_viewport.push_input(fwd_wv)
+			_win_desktop_tex_rect.accept_event()
+			if not player_controller.is_webview_open():
+				_win_mouse_in_wv = false
+				if _win_vr_wv_cursor:
+					_win_vr_wv_cursor.visible = false
+				if ui_anchor != null and ui_anchor.visible:
+					_on_desktop_mouse_active(mapped_wv["pos"])
+		elif event is InputEventMouseMotion:
+			var mm_wv := event as InputEventMouseMotion
+			var mapped_wv := _desktop_pos_to_rect_vp(_win_desktop_tex_rect, _wv_viewport, mm_wv.position)
+			_on_desktop_wv_mouse_active(mapped_wv["pos"])
+			var fwd_wv := mm_wv.duplicate() as InputEventMouseMotion
+			fwd_wv.position = mapped_wv["pos"]
+			fwd_wv.global_position = mapped_wv["pos"]
+			fwd_wv.relative = mm_wv.relative * (mapped_wv["scale"] as Vector2)
+			_wv_viewport.push_input(fwd_wv)
+			_win_desktop_tex_rect.accept_event()
+		return
 	# When the VR UI is hidden:
 	# - Fresh mouse button press wakes UI immediately (without forwarding click to buttons underneath).
 	# - Mouse movement wakes UI only after the 1-second post-hide cooldown has elapsed.
@@ -1046,7 +1230,11 @@ func _on_desktop_ui_gui_input(event: InputEvent) -> void:
 		fwd.global_position = mapped["pos"]
 		ui_viewport.push_input(fwd)
 		_win_desktop_tex_rect.accept_event()
-		if was_vis and ui_anchor != null and not ui_anchor.visible:
+		if player_controller != null and player_controller.is_webview_open():
+			_win_last_ui_visible = false
+			_win_hide_ui_cooldown = WIN_HIDE_UI_WAKE_COOLDOWN_SEC
+			_on_desktop_wv_mouse_active(mapped["pos"])
+		elif was_vis and ui_anchor != null and not ui_anchor.visible:
 			_win_last_ui_visible = false
 			_win_hide_ui_cooldown = WIN_HIDE_UI_WAKE_COOLDOWN_SEC
 			if _win_vr_mouse_cursor:
@@ -1086,6 +1274,19 @@ func _input(event: InputEvent) -> void:
 					get_viewport().set_input_as_handled()
 					return
 			return
+		var wv_focus := _wv_viewport.gui_get_focus_owner() if (_wv_viewport != null and _wv_anchor != null and _wv_anchor.visible) else null
+		if ke.pressed and not ke.echo and ke.keycode == KEY_ESCAPE and player_controller != null and player_controller.is_webview_open():
+			if wv_focus != null:
+				wv_focus.release_focus()
+			player_controller.set_webview_open(false)
+			if not player_controller.kiosk_mode_active and ui_anchor != null and not ui_anchor.visible:
+				player_controller.show_ui()
+			get_viewport().set_input_as_handled()
+			return
+		if wv_focus != null and wv_focus.is_visible_in_tree() and (wv_focus is LineEdit or wv_focus is TextEdit):
+			_wv_viewport.push_input(ke)
+			get_viewport().set_input_as_handled()
+			return
 		var focus_owner := ui_viewport.gui_get_focus_owner()
 		if focus_owner != null and focus_owner.is_visible_in_tree() and (focus_owner is LineEdit or focus_owner is TextEdit):
 			ui_viewport.push_input(ke)
@@ -1093,6 +1294,11 @@ func _input(event: InputEvent) -> void:
 			return
 		if not ke.pressed or player_controller == null:
 			return
+		# When WebView is open in VR and Main UI is not focused in front, forward physical keyboard typing to WebView
+		if player_controller.is_webview_open() and (ui_anchor == null or not ui_anchor.visible):
+			if _forward_win_key_to_webview(ke):
+				get_viewport().set_input_as_handled()
+				return
 		match ke.keycode:
 			KEY_UP:
 				if ke.ctrl_pressed:
@@ -1147,6 +1353,8 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			KEY_F1, KEY_F2, KEY_F3, KEY_F4:
 				if not ke.echo and not player_controller.kiosk_mode_active:
+					if player_controller.is_webview_open():
+						player_controller.set_webview_open(false)
 					if ui_anchor != null and not ui_anchor.visible:
 						player_controller.show_ui()
 					if vr_ui != null:
@@ -1158,6 +1366,80 @@ func _input(event: InputEvent) -> void:
 							KEY_F4: tab_idx = 4 # Help
 						vr_ui._select_tab(tab_idx)
 				get_viewport().set_input_as_handled()
+
+func _forward_win_key_to_webview(ke: InputEventKey) -> bool:
+	if player_controller == null:
+		return false
+	# Keep Esc, F1-F4, and Ctrl+Arrows for window/VR navigation
+	if ke.keycode in [KEY_ESCAPE, KEY_F1, KEY_F2, KEY_F3, KEY_F4]:
+		return false
+	if ke.ctrl_pressed and ke.keycode in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN]:
+		return false
+	var mods := 0
+	if ke.alt_pressed:
+		mods |= 1
+	if ke.ctrl_pressed:
+		mods |= 2
+	if ke.meta_pressed:
+		mods |= 4
+	if ke.shift_pressed:
+		mods |= 8
+	if ke.ctrl_pressed and not ke.alt_pressed:
+		if ke.keycode == KEY_A:
+			player_controller.webview_send_key(65, "a", "KeyA", mods)
+			return true
+		elif ke.keycode == KEY_V:
+			var clip := DisplayServer.clipboard_get()
+			if not clip.is_empty():
+				player_controller.webview_inject_text(clip)
+			return true
+		elif ke.keycode == KEY_C:
+			player_controller.webview_send_key(67, "c", "KeyC", mods)
+			return true
+		elif ke.keycode == KEY_X:
+			player_controller.webview_send_key(88, "x", "KeyX", mods)
+			return true
+	match ke.keycode:
+		KEY_BACKSPACE:
+			player_controller.webview_send_key(8, "Backspace", "Backspace", mods)
+			return true
+		KEY_ENTER, KEY_KP_ENTER:
+			player_controller.webview_send_key(13, "Enter", "Enter", mods)
+			return true
+		KEY_TAB:
+			player_controller.webview_send_key(9, "Tab", "Tab", mods)
+			return true
+		KEY_DELETE:
+			player_controller.webview_send_key(46, "Delete", "Delete", mods)
+			return true
+		KEY_LEFT:
+			player_controller.webview_send_key(37, "ArrowLeft", "ArrowLeft", mods)
+			return true
+		KEY_UP:
+			player_controller.webview_send_key(38, "ArrowUp", "ArrowUp", mods)
+			return true
+		KEY_RIGHT:
+			player_controller.webview_send_key(39, "ArrowRight", "ArrowRight", mods)
+			return true
+		KEY_DOWN:
+			player_controller.webview_send_key(40, "ArrowDown", "ArrowDown", mods)
+			return true
+		KEY_HOME:
+			player_controller.webview_send_key(36, "Home", "Home", mods)
+			return true
+		KEY_END:
+			player_controller.webview_send_key(35, "End", "End", mods)
+			return true
+		KEY_PAGEUP:
+			player_controller.webview_send_key(33, "PageUp", "PageUp", mods)
+			return true
+		KEY_PAGEDOWN:
+			player_controller.webview_send_key(34, "PageDown", "PageDown", mods)
+			return true
+	if not ke.ctrl_pressed and not ke.alt_pressed and not ke.meta_pressed and ke.unicode >= 32:
+		player_controller.webview_inject_text(String.chr(ke.unicode))
+		return true
+	return false
 
 func _process(delta: float) -> void:
 	# Windows: auto-hide both controllers if idle for >5s while a video is playing;
@@ -1196,7 +1478,8 @@ func _process(delta: float) -> void:
 
 		var has_video := player_controller != null and player_controller._has_video_loaded
 		if _win_desktop_tex_rect != null and ui_anchor != null:
-			_win_desktop_tex_rect.modulate = Color.WHITE if ui_anchor.visible else Color(0.48, 0.52, 0.60, 1.0)
+			var main_or_wv := ui_anchor.visible or (player_controller != null and player_controller.is_webview_open())
+			_win_desktop_tex_rect.modulate = Color.WHITE if main_or_wv else Color(0.48, 0.52, 0.60, 1.0)
 		if not has_video:
 			_win_mouse_exit_hide_timer = -1.0
 		elif _win_mouse_exit_hide_timer >= 0.0:
@@ -1223,7 +1506,7 @@ func _process(delta: float) -> void:
 
 	if _palm_menu:
 		# Don't pop up the quick playback menu when left hand is actively pointing at / clicking any UI window.
-		var any_ui_vis := (ui_anchor != null and ui_anchor.visible) or (_adj_anchor != null and _adj_anchor.visible) or (_pin_anchor != null and _pin_anchor.visible)
+		var any_ui_vis := (ui_anchor != null and ui_anchor.visible) or (_wv_anchor != null and _wv_anchor.visible) or (_adj_anchor != null and _adj_anchor.visible) or (_pin_anchor != null and _pin_anchor.visible)
 		_palm_menu.suppress_open = (any_ui_vis and left_pointer != null and left_pointer._hovering_ui)
 		if right_pointer:
 			right_pointer.external_interaction_active = _palm_menu.is_interacting()

@@ -14,22 +14,33 @@
 - **Windows OpenXR (PCVR):** Native **libmpv GDExtension** (`PWWinPlayer`) with **NVDEC / D3D11VA** hardware decoding, **true Vulkan–OpenGL GPU-to-GPU zero-copy VRAM sharing**, **HEIC & Apple Spatial Photos**, **Frame Sequential 3D**, and **Audio Delay** for smooth **8K 60fps (true 4K per eye)** playback across **Pimax**, **Meta Quest Link**, **Virtual Desktop (VDXR)**, **WMR**, **Valve Index**, and **HTC Vive**, plus a live non-mirrored desktop UI window with edge-clamped VR mouse tracking, center Seek HUD, and full keyboard shortcuts.
 
 > ### User Guides
-> - **[Meta Quest 3 / Standalone XR User Guide](docs/USER_GUIDE_QUEST3.md)** — Setup, USB OTG drives (exFAT/FAT32/NTFS), HEIC Spatial Photos, Frame Sequential 3D, DeoVR Alpha-Pack Passthrough, Contextual Safety Boundary toggle, Video Adjustments & Audio Delay, Kiosk Mode & PIN lock, Hand Tracking & expanded Left-Hand Pinch Menu sliders, File Manager Search/Sort/Modify, SMB/DLNA/Jellyfin/Emby/Local/Stream playback, Help tab, and curved/flat WebView.
-> - **[Windows OpenXR (PCVR) User Guide](docs/USER_GUIDE_WINDOWS.md)** — Windows PCVR setup, true 4K-per-eye GPU zero-copy, HEIC Spatial Photos, Frame Sequential 3D, Video Adjustments & Audio Delay, Kiosk Mode & PIN lock, File Manager Search/Sort/Modify, Seek HUD, desktop window edge-clamped mouse & keyboard shortcuts, supported controllers, Drive & Folder browser, SMB/DLNA/Jellyfin/Emby/Stream playback, Help tab, and troubleshooting.
+> - **[Meta Quest 3 / Standalone XR User Guide](docs/USER_GUIDE_QUEST3.md)** — Sideloading, USB OTG, spatial photos, hand tracking, passthrough and safety boundaries, network playback, color profiles, WebView and Plex.
+> - **[Windows OpenXR (PCVR) User Guide](docs/USER_GUIDE_WINDOWS.md)** — Setup, supported headsets, 4K-per-eye playback, file and network access, color profiles, desktop controls, WebView2, Plex and troubleshooting.
 >
-> See **[Changelog.txt](Changelog.txt)** for full **v1.6.0** release notes and download prebuilt packages (**Quest 3**, **Windows x64**, **Pico**, **Android XR**) on the **[Releases](https://github.com/philpw99/PW-VR-Player/releases)** page.
+> See **[Changelog.txt](Changelog.txt)** for full **v1.7.0** release notes and download prebuilt packages (**Quest 3**, **Windows x64**, **Pico**, **Android XR**) on the **[Releases](https://github.com/philpw99/PW-VR-Player/releases)** page.
+
+## What’s new in v1.7.0
+
+> [!WARNING]
+> **Pico and Android XR upgrades:** v1.7.0 switches from debug to production signing. Before uninstalling an older debug-signed build, record your settings and server details and back up app-private files. Uninstalling clears local app data. Then install the APK for your headset. Quest users can update in place.
+
+- **One in-VR browser for standalone XR and Windows.** Choose **WebView** beside the tabs. **Size & Position** adjusts width, height, direction and distance independently. Opening WebView closes the current media.
+- **Plex Web and optional native playback.** Choose **Apps → Open plex.tv** or enter your server’s `/web` URL. For native playback, select **Connect Plex** and enter the PIN at [plex.tv/link](https://plex.tv/link) on a phone or PC. This link is separate from browser sign-in and lasts until you disconnect or restart PW VR Player.
+- **Picture controls.** Choose one of seven profiles and five color-space options, then fine-tune **Contrast** and **Gamma**. The Player tab groups related controls, and Network and Local Files share clearer selection highlights. Local Files also has larger checkbox targets.
+
+**Windows:** Extract the full `PW-VR-Player-v1.7.0-Windows-x64.zip`, keeping `WebView2Loader.dll` beside the executable. WebView requires the **Microsoft Edge WebView2 Runtime**. The desktop still shows the main UI while mouse and keyboard input goes to the browser in your headset. The VR cursor turns gold at the edge if the mouse leaves the window. Press **Esc** to close WebView and return to the main UI.
 
 ---
 
 ## Screenshots
 
 ### Player
-Enlarged `PW VR PLAYER v1.6.0` header with iconized **Hide UI**, **Close Media**, & **Re-Center** buttons, playback & speed controls, always-visible Sound Track switcher, projection & stereo modes (including **Frame Seq**, Flat/Curve **Pos Y**, and **Alpha Pack** in VR180 Fisheye on Android), compact **Color** subtitle dropdown, **Passthrough**, **Boundary: ON/OFF** (Quest 3), **Hand Tracking: ON/OFF**, **Adjustment**, right-aligned **Kiosk** & **PIN** buttons, resolution/codec readout in the bottom bar, battery & FPS monitor, and language switcher.
+The `PW VR PLAYER v1.7.0` header has **Hide UI**, **Close Media** and **Re-Center** buttons. Grouped controls below it handle playback, projection, stereo mode and screen format. The footer shows media details and FPS, plus battery status on standalone headsets.
 
 ![Player Tab](docs/screenshots/01_player.png)
 
 ### Standalone 3D Video Adjustment Window
-Independent right-side 3D window (stays open even when the main UI is hidden or switching tabs) with a live **ON / OFF** shader bypass switch, real-time **Brightness**, **Hue**, **Saturation**, **H Offset**, and **Zoom** sliders, plus an **Audio Delay** (`-1000ms` to `+1000ms`) sync slider — each featuring `-`, `+`, and a per-slider **Reset** icon button.
+Use the independent right-side window to adjust the picture while the main UI is hidden. The live **ON / OFF** switch bypasses visual changes without resetting them. **Audio Delay** (`−1000 ms` to `+1000 ms`) stays active. The new controls are **Profile**, **Color Space**, **Contrast** and **Gamma**.
 
 ![Video Adjustment Window](docs/screenshots/07_adjustment.png)
 
@@ -63,8 +74,10 @@ Built-in **User Guide** (opens language/platform-appropriate guide), **Button Ma
 
 ![Help Tab](docs/screenshots/08_help.png)
 
-### WebView *(Meta Quest 3 / Standalone XR)*
-Resizable in-VR browser with **Flat / Curve** surface toggle, address bar history, dual-target soft keyboard (address bar & web page inputs), drag repositioning, and automatic interception of direct video links (`.mp4`, `.mkv`, `.mov`, `.m3u8`, `/stream`, etc.) to launch straight into the VR player.
+### WebView (Standalone XR & Windows OpenXR)
+The independent **Flat / Curve** browser has a five-address history and a soft keyboard for the address bar or the web page. Drag an edge or corner to resize, or use **Size & Position** for precise adjustments. Supported direct links (`.mp4`, `.mkv`, `.m3u8`, `/stream`, etc.) can open in the native player.
+
+With **Native playback** enabled, **Play / Resume** on a supported Plex movie or episode opens it in PW VR Player and reports progress to Plex. This requires a reachable server on the linked account and a directly playable single-file version. For multi-part titles, playlists, trailers or transcoding, turn off **Native playback** and use Plex Web.
 
 ![WebView](docs/screenshots/05_webview.png)
 
@@ -84,7 +97,8 @@ Resizable in-VR browser with **Flat / Curve** surface toggle, address bar histor
   - Dual-path USB drive support: native Android `StorageManager` removable storage (Pico & Android XR) plus a zero-dependency pure-Kotlin Android USB Host (`UsbManager` / Bulk-Only SCSI + 4 MB LRU cache) engine for **Meta Quest 3** and fallback devices.
   - Supports **MBR / GPT / superfloppy** partitions with read-only **exFAT** (>4 GB VR movies), **FAT32** (full Long File Names), and **NTFS**, streaming directly into ExoPlayer with instant seeking, auto-subtitles, HEIC/image viewing, Search, Sort, one-tap **Grant Access**, and safe **Eject**.
 - **Standalone 3D Video Adjustments & Audio Delay**
-  - Independent right-side 3D window (works even while main UI is hidden) featuring a live **ON / OFF** shader bypass switch, real-time **Brightness**, **Hue**, **Saturation**, **H Offset**, and **Zoom** controls, plus an **Audio Delay** (`-1000ms` to `+1000ms`, 10ms steps) sync slider for Bluetooth headphones (custom ExoPlayer video-clock offset on Android; `libmpv` `audio-delay` on Windows).
+  - **Profiles:** Standard, Cinema, Vivid, Warm (Eye Care), Cool (Crisp), Shadow Boost and B&W. **Color Space:** Auto (sRGB), Rec.709 (2.4), DCI-P3 → sRGB, sRGB → DCI-P3 and Rec.2020 / HDR (SDR mapping, not native HDR output).
+  - Adjust **Brightness**, **Contrast**, **Gamma**, **Hue**, **Saturation**, **H Offset** and **Zoom** with per-row resets. **Audio Delay** changes in 10 ms steps using an ExoPlayer video-clock offset on Android and `libmpv` `audio-delay` on Windows.
 - **File Manager Toolbar & Cleaner SMB UI**
   - Unified toolbar across Local Files, SMB, and DLNA: **UP**, iconized **Images** toggle, recursive **Search** (with VR soft keyboard & jump-to-highlight), **Sort** (Name, Date, Size ascending/descending), and **Modify** (checkbox multi-select Copy, Move, and confirmed Delete on Local & SMB).
   - Cleaner SMB panel with a compact **Server List** and **`+`** modal Add Server dialog; highlighted last-played video row displays a slim inset **red bottom progress bar** indicating resume position.
@@ -97,7 +111,7 @@ Resizable in-VR browser with **Flat / Curve** surface toggle, address bar histor
   - **Contextual Safety Boundary *(Quest 3)*:** Store-safe `Boundary: ON / OFF` toggle next to Passthrough (active only when Passthrough is ON), with a mandatory safety confirmation dialog every time switching Boundary from ON to OFF.
   - **Title Bar Dragging & Hide UI:** Grab the main UI title bar with a controller trigger or hand-tracking pinch to adjust UI height anytime, or click **Hide UI** in the header.
   - **Expanded Left-Hand Pinch Menu *(Quest 3 Hand Tracking)*:** Toggle **Hand Tracking: ON / OFF** explicitly; pinch-and-hold your left hand for transport controls plus 3 right-index-finger sliders (**Screen Size**, **Screen Y**, and **Subtitle Y**).
-  - **Windows PCVR Polish:** Center-of-VR **Seek Progress HUD** when seeking with UI hidden, edge-clamped VR mouse cursor (gold when outside the desktop window) + visible cursors in Adjustments & PIN Pad, and updated shortcuts (`Esc` Hide/Show UI, `Enter` Maximize/Restore, `F1–F4` tabs, `Ctrl+Arrows` nudge UI/media, `Home`/`End` Re-Center).
+  - **Windows PCVR Polish:** Center-of-VR **Seek Progress HUD** when seeking with UI hidden, edge-clamped VR mouse cursor (gold when outside the desktop window) + visible cursors in Adjustments & PIN Pad, and updated shortcuts (`Esc` close WebView or toggle UI, `Enter` Maximize/Restore, `F1–F4` tabs, `Ctrl+Arrows` nudge UI/media, `Home`/`End` Re-Center).
   - **Built-in Help Tab & Multilingual UI:** One-tap **User Guide**, **Button Map**, **Key Map**, **Change Log**, and **Privacy Claim**; instant switching between **English**, **中文 (Chinese)**, and **Español (Spanish)**.
 
 ---
@@ -107,9 +121,9 @@ Resizable in-VR browser with **Flat / Curve** surface toggle, address bar histor
 ```text
 .
 ├── scenes/                     # Main OpenXR scene (main.tscn)
-├── scripts/                    # GDScript player, VR UI, standalone Adjustment & PIN Pad UIs, pointer/hand input, palm menu, DLNA/Jellyfin/Emby, Windows stage/bridge, subtitles, i18n
+├── scripts/                    # Player, shared WebView UI, Plex client, adjustments, VR input, DLNA/Jellyfin/Emby, Windows stage, subtitles, i18n
 ├── addons/
-│   ├── pw_win_player/          # Native Windows libmpv GDExtension (C++ source, build script, Windows DLL)
+│   ├── pw_win_player/          # Windows libmpv and WebView2 GDExtension (C++ source, build script, runtime DLLs)
 │   └── godotopenxrvendors/     # Godot OpenXR Vendors plugin (Meta Quest, Pico & Android XR)
 ├── android/build/
 │   ├── build.gradle            # Media3 ExoPlayer, FFmpeg decoder, SMBJ & WebView dependencies
@@ -140,16 +154,16 @@ Resizable in-VR browser with **Flat / Curve** surface toggle, address bar histor
 ### Meta Quest 3 / Pico / Android XR
 - **Prerequisites:** Godot 4.7.2-stable (+ Android Export Templates), Android SDK (API 34/35 / minSdk 29), JDK 17.
 - Copy `godot-lib.template_debug.aar` and `godot-lib.template_release.aar` from Godot 4.7.2's Android export template (`android_source.zip`) into `android/build/libs/debug/` and `android/build/libs/release/` (without overwriting `build.gradle` or `src/`).
-- Export & install:
+- Configure a release signing keystore for each Android preset in Godot, then export the APK for your headset. The install command below uses the Quest 3 build:
   ```bash
-  godot --headless --export-release "Meta Quest 3" "builds/PW-VR-Player-v1.6.0-Quest3.apk"
-  godot --headless --export-debug "Pico" "builds/PW-VR-Player-v1.6.0-Pico.apk"
-  godot --headless --export-debug "Android XR" "builds/PW-VR-Player-v1.6.0-AndroidXR.apk"
-  adb install -r builds/PW-VR-Player-v1.6.0-Quest3.apk
+  godot --headless --export-release "Meta Quest 3" "builds/PW-VR-Player-v1.7.0-Quest3.apk"
+  godot --headless --export-release "Pico" "builds/PW-VR-Player-v1.7.0-Pico.apk"
+  godot --headless --export-release "Android XR" "builds/PW-VR-Player-v1.7.0-AndroidXR.apk"
+  adb install -r builds/PW-VR-Player-v1.7.0-Quest3.apk
   ```
 
 ### Windows OpenXR (PCVR)
-- **Prerequisites:** Godot 4.7.2-stable (+ Windows Export Templates), `libmpv-2.dll` (x86_64, placed in `addons/pw_win_player/bin/`), and MinGW64 `g++` if rebuilding `pw_win_player.windows.x86_64.dll` via `addons/pw_win_player/src/build_windows.ps1`.
+- **Prerequisites:** Godot 4.7.2-stable (+ Windows Export Templates). Keep x64 `libmpv-2.dll` and `WebView2Loader.dll` in `addons/pw_win_player/bin/`. Install the Microsoft Edge WebView2 Runtime for browsing. To rebuild `pw_win_player.windows.x86_64.dll`, use MinGW64 `g++` and `addons/pw_win_player/src/build_windows.ps1`.
 - Export:
   ```bash
   godot --headless --export-release "Windows Desktop" "builds/windows/PWPlayer-Windows.exe"

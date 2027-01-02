@@ -56,7 +56,11 @@ class StereoSurfaceRenderer {
             uniform int uFisheye;
             uniform int uAlphaPack;
             uniform int uColorAdjust;
+            uniform int uColorProfile;
+            uniform int uColorSpace;
             uniform float uBrightness;
+            uniform float uContrast;
+            uniform float uGamma;
             uniform vec2 uHueCosSin;
             uniform float uSaturation;
             uniform float uEyeOffsetX;
@@ -71,9 +75,90 @@ class StereoSurfaceRenderer {
                 return texture2D(sTexture, uv).r;
             }
 
+            vec3 applyColorSpace(vec3 srgb, int cs) {
+                if (cs == 0) {
+                    return srgb;
+                }
+                vec3 lin = pow(max(srgb, vec3(0.0)), vec3(2.2));
+                if (cs == 1) {
+                    lin = pow(lin, vec3(2.4 / 2.2));
+                } else if (cs == 2) {
+                    vec3 m = vec3(
+                        1.22494 * lin.r - 0.22470 * lin.g,
+                        -0.04206 * lin.r + 1.04190 * lin.g,
+                        -0.01964 * lin.r - 0.07864 * lin.g + 1.09790 * lin.b
+                    );
+                    lin = clamp(m, vec3(0.0), vec3(1.0));
+                } else if (cs == 3) {
+                    vec3 m = vec3(
+                        0.82246 * lin.r + 0.17754 * lin.g,
+                        0.03319 * lin.r + 0.96681 * lin.g,
+                        0.01708 * lin.r + 0.07240 * lin.g + 0.91052 * lin.b
+                    );
+                    lin = clamp(m, vec3(0.0), vec3(1.0));
+                } else if (cs == 4) {
+                    vec3 r2020 = vec3(
+                        1.66050 * lin.r - 0.58765 * lin.g - 0.07285 * lin.b,
+                        -0.12455 * lin.r + 1.13290 * lin.g - 0.00835 * lin.b,
+                        -0.01815 * lin.r - 0.10058 * lin.g + 1.11873 * lin.b
+                    );
+                    vec3 mapped = clamp(mix(lin, max(r2020, vec3(0.0)), 0.75), vec3(0.0), vec3(1.0));
+                    mapped = pow(mapped, vec3(1.22));
+                    lin = clamp((mapped * 1.25) / (vec3(1.0) + mapped * 0.25), vec3(0.0), vec3(1.0));
+                }
+                return pow(max(lin, vec3(0.0)), vec3(1.0 / 2.2));
+            }
+
+            vec3 applyColorProfile(vec3 c, int prof) {
+                c = clamp(c, vec3(0.0), vec3(1.0));
+                if (prof == 1) {
+                    c = max(c - vec3(0.015), vec3(0.0)) / 0.985;
+                    vec3 sc = c * c * (vec3(3.0) - 2.0 * c);
+                    c = mix(c, sc, 0.30);
+                    c *= vec3(1.03, 1.00, 0.95);
+                    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+                    c = mix(vec3(luma), c, 1.06);
+                } else if (prof == 2) {
+                    c = (c - vec3(0.5)) * 1.12 + vec3(0.5);
+                    c = clamp(c, vec3(0.0), vec3(1.0));
+                    float maxc = max(c.r, max(c.g, c.b));
+                    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+                    float vib = 1.24 - 0.12 * maxc;
+                    c = mix(vec3(luma), c, vib);
+                } else if (prof == 3) {
+                    c = (c - vec3(0.5)) * 0.96 + vec3(0.5);
+                    c *= vec3(1.06, 0.99, 0.83);
+                } else if (prof == 4) {
+                    c = (c - vec3(0.5)) * 1.05 + vec3(0.5);
+                    c *= vec3(0.94, 1.00, 1.07);
+                } else if (prof == 5) {
+                    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+                    float shW = pow(clamp(1.0 - luma, 0.0, 1.0), 1.4);
+                    vec3 lifted = pow(max(c, vec3(0.0001)), vec3(0.78));
+                    c = mix(c, lifted, shW * 0.85);
+                } else if (prof == 6) {
+                    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+                    float sc = luma * luma * (3.0 - 2.0 * luma);
+                    c = vec3(mix(luma, sc, 0.25));
+                }
+                return clamp(c, vec3(0.0), vec3(1.0));
+            }
+
             vec3 applyColorAdjust(vec3 col) {
                 if (uColorAdjust == 0) {
                     return col;
+                }
+                if (uColorSpace != 0) {
+                    col = applyColorSpace(col, uColorSpace);
+                }
+                if (uColorProfile != 0) {
+                    col = applyColorProfile(col, uColorProfile);
+                }
+                if (abs(uContrast - 1.0) > 0.001) {
+                    col = clamp((col - vec3(0.5)) * uContrast + vec3(0.5), 0.0, 1.0);
+                }
+                if (abs(uGamma - 1.0) > 0.001) {
+                    col = pow(max(col, vec3(0.0)), vec3(1.0 / max(uGamma, 0.1)));
                 }
                 col = clamp(col + vec3(uBrightness * 0.65), 0.0, 1.0);
                 // Fast branchless Rodrigues hue rotation around (1,1,1)/sqrt(3).
@@ -235,7 +320,11 @@ class StereoSurfaceRenderer {
     private var uFisheyeLoc: Int = -1
     private var uAlphaPackLoc: Int = -1
     private var uColorAdjustLoc: Int = -1
+    private var uColorProfileLoc: Int = -1
+    private var uColorSpaceLoc: Int = -1
     private var uBrightnessLoc: Int = -1
+    private var uContrastLoc: Int = -1
+    private var uGammaLoc: Int = -1
     private var uHueCosSinLoc: Int = -1
     private var uSaturationLoc: Int = -1
     private var uEyeOffsetXLoc: Int = -1
@@ -249,7 +338,11 @@ class StereoSurfaceRenderer {
     @Volatile var swapEyes: Boolean = false
     @Volatile var fisheyeMode: Boolean = false
     @Volatile var alphaPackMode: Boolean = false
+    @Volatile var colorProfile: Int = 0
+    @Volatile var colorSpace: Int = 0
     @Volatile var brightness: Float = 0.0f
+    @Volatile var contrast: Float = 1.0f
+    @Volatile var gammaVal: Float = 1.0f
     @Volatile var hueDeg: Float = 0.0f
     @Volatile var saturation: Float = 1.0f
     @Volatile var horizOffset: Float = 0.0f
@@ -488,7 +581,11 @@ class StereoSurfaceRenderer {
         uFisheyeLoc = GLES20.glGetUniformLocation(program, "uFisheye")
         uAlphaPackLoc = GLES20.glGetUniformLocation(program, "uAlphaPack")
         uColorAdjustLoc = GLES20.glGetUniformLocation(program, "uColorAdjust")
+        uColorProfileLoc = GLES20.glGetUniformLocation(program, "uColorProfile")
+        uColorSpaceLoc = GLES20.glGetUniformLocation(program, "uColorSpace")
         uBrightnessLoc = GLES20.glGetUniformLocation(program, "uBrightness")
+        uContrastLoc = GLES20.glGetUniformLocation(program, "uContrast")
+        uGammaLoc = GLES20.glGetUniformLocation(program, "uGamma")
         uHueCosSinLoc = GLES20.glGetUniformLocation(program, "uHueCosSin")
         uSaturationLoc = GLES20.glGetUniformLocation(program, "uSaturation")
         uEyeOffsetXLoc = GLES20.glGetUniformLocation(program, "uEyeOffsetX")
@@ -645,12 +742,20 @@ class StereoSurfaceRenderer {
         GLES20.glUniform2f(uTexelSizeLoc, 1f / tw, 1f / th)
         GLES20.glUniform1i(uFisheyeLoc, if (fisheyeMode) 1 else 0)
         GLES20.glUniform1i(uAlphaPackLoc, if (alphaPackMode) 1 else 0)
+        val prof = colorProfile
+        val cs = colorSpace
         val br = brightness
+        val ct = contrast
+        val gm = gammaVal
         val hd = hueDeg
         val sat = saturation
-        val needsColor = kotlin.math.abs(br) > 0.001f || kotlin.math.abs(hd) > 0.1f || kotlin.math.abs(sat - 1.0f) > 0.001f
+        val needsColor = prof != 0 || cs != 0 || kotlin.math.abs(br) > 0.001f || kotlin.math.abs(ct - 1.0f) > 0.001f || kotlin.math.abs(gm - 1.0f) > 0.001f || kotlin.math.abs(hd) > 0.1f || kotlin.math.abs(sat - 1.0f) > 0.001f
         GLES20.glUniform1i(uColorAdjustLoc, if (needsColor) 1 else 0)
+        GLES20.glUniform1i(uColorProfileLoc, prof)
+        GLES20.glUniform1i(uColorSpaceLoc, cs)
         GLES20.glUniform1f(uBrightnessLoc, br)
+        GLES20.glUniform1f(uContrastLoc, ct)
+        GLES20.glUniform1f(uGammaLoc, gm)
         val hueRad = Math.toRadians(hd.toDouble())
         GLES20.glUniform2f(uHueCosSinLoc, kotlin.math.cos(hueRad).toFloat(), kotlin.math.sin(hueRad).toFloat())
         GLES20.glUniform1f(uSaturationLoc, sat)

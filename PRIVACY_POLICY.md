@@ -1,25 +1,25 @@
 # Privacy Policy for PW VR Player
 
-**Effective Date:** December 29, 2026  
+**Effective Date:** January 1, 2027<br>
 **Developer:** PW Soft (Philip Wang)  
-**Application:** PW VR Player (`com.pwplayer.vr`) — Meta Quest & Windows OpenXR
+**Application:** PW VR Player (`com.pwplayer.vr`) — Meta Quest, Pico, Android XR & Windows OpenXR
 
 ---
 
 ## 1. Summary
 
-**PW VR Player** respects your privacy. The application does **not** collect, store on external servers, sell, or share any personal information, usage analytics, advertising identifiers, or telemetry data. There are no ads, no third-party analytics SDKs, and no developer-operated backend servers.
+**PW VR Player** respects your privacy. The developer does **not** collect personal information, usage analytics, advertising identifiers, or telemetry. Network features communicate with the services you choose. There are no ads, no third-party analytics SDKs, and no developer-operated backend servers.
 
 ---
 
 ## 2. Information & Permissions Used Locally on Your Device
 
-All data accessed by PW VR Player is processed strictly on your device to provide core media-playback features:
+PW VR Player uses the following permissions and settings to browse and play media:
 
 - **Local Media Storage (`READ_MEDIA_VIDEO`, `READ_MEDIA_IMAGES`, `READ_EXTERNAL_STORAGE`):**  
   Used solely to browse and display videos, `.jpg`/`.png` images, and subtitle files stored locally on your headset or PC. Your files are never uploaded or transmitted to the developer or any third party.
 - **Network & Wi-Fi Multicast (`INTERNET`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`):**  
-  Used solely to connect directly to media sources you explicitly choose—including local network **SMB2/SMB3** shares, **DLNA** media servers discovered on your LAN, your self-hosted **Jellyfin** server, direct **Stream URLs**, and websites you navigate to in the built-in **WebView** browser.
+  Used solely to connect directly to media sources you explicitly choose—including local network **SMB2/SMB3** shares, **DLNA** media servers discovered on your LAN, **Jellyfin**, **Emby** and **Plex** services, direct **Stream URLs**, and websites you navigate to in the built-in **WebView** browser.
 - **On-Device Settings & Saved Server Credentials:**  
   Playback preferences (projection, stereo mode, subtitles, language, UI layout), recent URL history, and any optional SMB or Jellyfin server addresses and login credentials you choose to enter are stored **exclusively in private local storage on your device**. These values are transmitted only to the specific local or remote server you connect to—never to the developer.
 - **XR, Hand Tracking & Passthrough (`HAND_TRACKING`, `PASSTHROUGH`, `RENDER_MODEL`):**  
@@ -29,16 +29,20 @@ All data accessed by PW VR Player is processed strictly on your device to provid
 
 ## 3. Third-Party Services & Built-In WebView
 
-When you connect to your own media servers (SMB, DLNA, Jellyfin), open a direct Stream URL, or browse websites using the built-in Android WebView (Meta Quest version), those servers and third-party websites operate independently under their own privacy policies and terms of service. PW VR Player does not intercept or forward your browsing data to the developer.
+Media servers and websites you visit operate under their own privacy policies. Android WebView and Microsoft Edge WebView2 may retain browser data such as cookies and website sign-ins on your device. PW VR Player does not forward browsing data to the developer.
+
+**Optional Plex integration:** Connecting Plex uses a PIN and a randomly generated client identifier saved locally. PW VR Player contacts Plex to authorize your session and discover your servers. With native playback enabled, it recognizes supported Play actions in Plex Web, requests media from the selected Plex server, and reports playback state and progress to that server. Native authorization tokens are held in memory for the session. Disconnecting the player does not sign you out of Plex Web.
 
 ---
 
 ## 4. Data Retention & Deletion
 
-Because PW VR Player stores no user data on external servers, you have complete control over all locally saved settings, history, and saved server credentials on your device. You can delete all stored app data at any time by:
+To remove local settings, history, saved server credentials, and browser data:
 
-- Clearing the app's storage in **Meta Quest Settings → Storage → PW VR Player → Clear App Data**, or
-- Uninstalling **PW VR Player** from your device.
+- On standalone headsets, clear app storage in system settings or uninstall PW VR Player.
+- On Windows, close PW VR Player and remove its Godot user data directory and the WebView2 profile under `%LOCALAPPDATA%\PW VR Player\WebView2`.
+
+Clearing local data does not remove activity recorded by third-party services. Use the relevant account or server settings to manage that data.
 
 ---
 

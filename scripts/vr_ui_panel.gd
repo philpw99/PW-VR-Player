@@ -58,6 +58,7 @@ var _web_url_history: Array[String] = []
 var _web_kb_toggle_btn: Button
 var _web_curve_btn: Button
 var _web_touch_area: Control
+var _web_tex_rect: TextureRect = null
 var _web_kb_panel: PanelContainer
 var _web_kb_target: int = WebKbTarget.ADDRESS_BAR
 var _web_kb_addr_btn: Button
@@ -269,7 +270,7 @@ var _privacy_title_label: Label
 var _privacy_body_label: Label
 var _privacy_popup_mode: String = "" # "privacy" or "changelog"
 var _sub_badge_icon: ImageTexture = null
-var _sub_row_styles: Dictionary = {}
+var _browser_theme: Theme
 
 # File List Toolbar — Search, Sort, Modify & Clipboard
 const FILE_SORT_MODES := ["name_asc", "name_desc", "date_desc", "date_asc", "size_desc", "size_asc"]
@@ -350,6 +351,7 @@ func _ready() -> void:
 	_load_smb_servers()
 	_load_win_local_state()
 	_build_theme()
+	_browser_theme = _build_browser_theme()
 	_build_ui()
 
 func _process(delta: float) -> void:
@@ -418,9 +420,7 @@ func attach_controller(pc: PlayerController) -> void:
 	pc.subtitle_color_changed.connect(_on_subtitle_color_changed)
 	pc.embedded_sub_tracks_updated.connect(_on_embedded_sub_tracks_updated)
 	pc.audio_tracks_updated.connect(_on_audio_tracks_updated)
-	pc.webview_url_changed.connect(_on_webview_url_changed)
 	pc.webview_video_link_clicked.connect(_on_webview_video_link_clicked)
-	pc.webview_curved_changed.connect(_on_webview_curved_changed)
 	pc.jellyfin_state_changed.connect(_on_jellyfin_state_changed)
 	pc.jellyfin_activity.connect(_on_jellyfin_activity)
 	pc.jellyfin_cast_started.connect(_on_jellyfin_cast_started)
@@ -549,6 +549,25 @@ func _build_theme() -> void:
 	th.set_stylebox("pressed", "Button", btn_press)
 	th.set_stylebox("focus", "Button", btn_hover)
 	th.set_stylebox("disabled", "Button", btn_disabled)
+
+	# Share the three segment shapes without changing standalone buttons.
+	for shape: String in ["PlayerLeft", "PlayerMiddle", "PlayerRight"]:
+		th.set_type_variation(shape, "Button")
+		for state: String in ["normal", "hover", "pressed", "hover_pressed", "disabled", "focus"]:
+			var source := "pressed" if state == "hover_pressed" else state
+			var box := th.get_stylebox(source, "Button").duplicate() as StyleBoxFlat
+			if shape != "PlayerLeft":
+				box.corner_radius_top_left = 0
+				box.corner_radius_bottom_left = 0
+			if shape != "PlayerRight":
+				box.corner_radius_top_right = 0
+				box.corner_radius_bottom_right = 0
+			if state == "focus":
+				box.draw_center = false
+			else:
+				box.set_border_width_all(0)
+			th.set_stylebox(state, shape, box)
+
 	th.set_color("font_color", "Button", Color(0.95, 0.97, 1.0))
 	th.set_color("font_hover_color", "Button", Color(1.0, 1.0, 1.0))
 	th.set_color("font_pressed_color", "Button", Color(1.0, 1.0, 1.0))
@@ -819,11 +838,11 @@ func _build_ui() -> void:
 		tab_strip.add_child(b)
 		_tab_bar_btns.append(b)
 
-	# Keep WebView as a distinct standalone rounded action button beside the tab panels (Quest/Android only)
+	# Keep WebView as a distinct standalone rounded action button beside the tab panels
 	var webview_btn_wrap := MarginContainer.new()
 	webview_btn_wrap.add_theme_constant_override("margin_bottom", 6)
 	webview_btn_wrap.size_flags_vertical = Control.SIZE_SHRINK_END
-	webview_btn_wrap.visible = (OS.get_name() != "Windows")
+	webview_btn_wrap.visible = true
 	tab_header_row.add_child(webview_btn_wrap)
 
 	var webview_tab_btn := Button.new()
@@ -851,7 +870,13 @@ func _build_ui() -> void:
 	webview_tab_btn.add_theme_stylebox_override("normal", wv_btn_normal)
 	webview_tab_btn.add_theme_stylebox_override("hover", wv_btn_hover)
 	webview_tab_btn.add_theme_stylebox_override("pressed", wv_btn_hover)
-	webview_tab_btn.pressed.connect(_open_webview)
+	webview_tab_btn.pressed.connect(func():
+		if controller:
+			if controller.is_webview_open():
+				_close_webview()
+			else:
+				_open_webview()
+	)
 	webview_btn_wrap.add_child(webview_tab_btn)
 
 	# --- PAGES CONTAINER (connected panel body below the 4 tabs) ---
@@ -946,7 +971,7 @@ func _build_ui() -> void:
 
 	_refresh_battery_label()
 	_refresh_close_video_btn()
-	_build_webview_overlay()
+	# WebView is now hosted in its own independent WebViewAnchor / WebViewPanelUI window.
 	_build_file_manager_overlays()
 	_build_smb_add_dialog()
 	_select_tab(0)
@@ -970,6 +995,16 @@ func _refresh_battery_label() -> void:
 	_battery_label.add_theme_color_override("font_color", col)
 	if _battery_icon_rect:
 		_battery_icon_rect.texture = _make_battery_icon(pct, charging, col)
+
+func _add_player_segments(row: HBoxContainer, buttons: Array[Button]) -> void:
+	var group := HBoxContainer.new()
+	group.add_theme_constant_override("separation", 2)
+	row.add_child(group)
+	for button in buttons:
+		button.theme_type_variation = &"PlayerMiddle"
+		group.add_child(button)
+	buttons.front().theme_type_variation = &"PlayerLeft"
+	buttons.back().theme_type_variation = &"PlayerRight"
 
 func _build_player_page(parent: Control) -> Control:
 	var page_root := Control.new()
@@ -1048,32 +1083,28 @@ func _build_player_page(parent: Control) -> Control:
 	_bind_tr(prev_btn, "prev_video")
 	prev_btn.custom_minimum_size = Vector2(138, 56)
 	prev_btn.pressed.connect(func(): if controller: controller.play_previous_in_folder())
-	transport.add_child(prev_btn)
 
 	var rw_btn := Button.new()
 	rw_btn.text = "−10s"
 	rw_btn.custom_minimum_size = Vector2(96, 56)
 	rw_btn.pressed.connect(func(): if controller: controller.seek_relative(-10000))
-	transport.add_child(rw_btn)
 
 	_play_btn = Button.new()
 	_play_btn.text = _tr("play")
 	_play_btn.custom_minimum_size = Vector2(178, 58)
 	_play_btn.add_theme_font_size_override("font_size", 24)
 	_play_btn.pressed.connect(func(): if controller: controller.toggle_play_pause())
-	transport.add_child(_play_btn)
 
 	var ff_btn := Button.new()
 	ff_btn.text = "+30s"
 	ff_btn.custom_minimum_size = Vector2(96, 56)
 	ff_btn.pressed.connect(func(): if controller: controller.seek_relative(30000))
-	transport.add_child(ff_btn)
 
 	var next_btn := Button.new()
 	_bind_tr(next_btn, "next_video")
 	next_btn.custom_minimum_size = Vector2(118, 56)
 	next_btn.pressed.connect(func(): if controller: controller.play_next_in_folder())
-	transport.add_child(next_btn)
+	_add_player_segments(transport, [prev_btn, rw_btn, _play_btn, ff_btn, next_btn])
 
 	_loop_btn = Button.new()
 	_loop_btn.text = _tr("loop_off")
@@ -1127,8 +1158,8 @@ func _build_player_page(parent: Control) -> Control:
 		b.custom_minimum_size = Vector2(114, 42)
 		b.add_theme_font_size_override("font_size", 18)
 		b.pressed.connect(func(): if controller: controller.set_projection_mode(i))
-		proj_mode_row.add_child(b)
 		_proj_btns.append(b)
+	_add_player_segments(proj_mode_row, _proj_btns)
 
 	var pm_gap := Control.new()
 	pm_gap.custom_minimum_size = Vector2(28, 0)
@@ -1145,8 +1176,8 @@ func _build_player_page(parent: Control) -> Control:
 		sb.custom_minimum_size = Vector2(126, 42)
 		sb.add_theme_font_size_override("font_size", 18)
 		sb.pressed.connect(func(): if controller: controller.set_sub_mode(i))
-		proj_mode_row.add_child(sb)
 		_sub_mode_btns.append(sb)
+	_add_player_segments(proj_mode_row, _sub_mode_btns)
 
 	var pm_spacer := Control.new()
 	pm_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1185,8 +1216,8 @@ func _build_player_page(parent: Control) -> Control:
 		b.add_theme_constant_override("h_separation", 8)
 		b.icon = _make_stereo_mode_icon(i)
 		b.pressed.connect(func(): if controller: controller.set_stereo_mode(i))
-		stereo_row.add_child(b)
 		_stereo_btns.append(b)
+	_add_player_segments(stereo_row, _stereo_btns)
 
 	var stereo_gap := Control.new()
 	stereo_gap.custom_minimum_size = Vector2(16, 0)
@@ -1347,7 +1378,6 @@ func _build_player_page(parent: Control) -> Control:
 	_flat_full_btn.custom_minimum_size = Vector2(72, 40)
 	_flat_full_btn.add_theme_font_size_override("font_size", 18)
 	_flat_full_btn.pressed.connect(func(): if controller: controller.set_flat_half_mode(false))
-	screen_row.add_child(_flat_full_btn)
 
 	_flat_half_btn = Button.new()
 	_bind_tr(_flat_half_btn, "flat_half")
@@ -1356,7 +1386,7 @@ func _build_player_page(parent: Control) -> Control:
 	_flat_half_btn.custom_minimum_size = Vector2(72, 40)
 	_flat_half_btn.add_theme_font_size_override("font_size", 18)
 	_flat_half_btn.pressed.connect(func(): if controller: controller.set_flat_half_mode(true))
-	screen_row.add_child(_flat_half_btn)
+	_add_player_segments(screen_row, [_flat_full_btn, _flat_half_btn])
 
 	var flat_gap := Control.new()
 	flat_gap.custom_minimum_size = Vector2(10, 0)
@@ -1501,7 +1531,6 @@ func _build_player_page(parent: Control) -> Control:
 		if controller:
 			controller.request_enter_kiosk()
 	)
-	pt_row.add_child(_kiosk_btn)
 
 	_pin_btn = Button.new()
 	_bind_tr(_pin_btn, "pin")
@@ -1511,7 +1540,7 @@ func _build_player_page(parent: Control) -> Control:
 		if controller:
 			controller.request_change_pin()
 	)
-	pt_row.add_child(_pin_btn)
+	_add_player_segments(pt_row, [_kiosk_btn, _pin_btn])
 
 	# Push Language selector to the lower-right corner of the Player tab
 	var bottom_spacer := Control.new()
@@ -1875,56 +1904,91 @@ func _update_sub_pos_label(angle_deg: float) -> void:
 		var deg_i := int(round(angle_deg))
 		_sub_pos_val_label.text = "+%d°" % deg_i if deg_i > 0 else "%d°" % deg_i
 
+func _browser_surface(fill: Color, padding: int = 8) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = fill
+	style.set_corner_radius_all(10)
+	style.set_content_margin_all(padding)
+	return style
+
+func _make_file_check_icon(checked: bool) -> ImageTexture:
+	var img := Image.create(24, 24, false, Image.FORMAT_RGBA8)
+	var fill := Color("3085da") if checked else Color("97b3d1")
+	for y in 24:
+		for x in 24:
+			var p := Vector2(x + 0.5, y + 0.5)
+			# Signed distance to the rounded square; leave a 2 px ring when empty.
+			var q := (p - Vector2(12, 12)).abs() - Vector2(7, 7)
+			var edge := q.max(Vector2.ZERO).length() + minf(maxf(q.x, q.y), 0.0) - 5.0
+			var pixel := fill
+			pixel.a = clampf(0.5 - edge, 0.0, 1.0)
+			if checked:
+				var a := Geometry2D.get_closest_point_to_segment(p, Vector2(5.5, 12), Vector2(10, 16.5))
+				var b := Geometry2D.get_closest_point_to_segment(p, Vector2(10, 16.5), Vector2(18.5, 7.5))
+				pixel = pixel.lerp(Color.WHITE, clampf(2.0 - minf(p.distance_to(a), p.distance_to(b)), 0.0, 1.0))
+			else:
+				pixel.a *= clampf(edge + 2.5, 0.0, 1.0)
+			img.set_pixel(x, y, pixel)
+	return ImageTexture.create_from_image(img)
+
+func _build_browser_theme() -> Theme:
+	# Shared by Network and Local Files, including dynamically populated rows.
+	var th := Theme.new()
+	for state: String in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
+		var source := "pressed" if state == "hover_pressed" else state
+		var style := theme.get_stylebox(source, "Button").duplicate() as StyleBoxFlat
+		style.set_border_width_all(0)
+		style.content_margin_left = 11
+		style.content_margin_right = 11
+		style.content_margin_top = 6
+		style.content_margin_bottom = 6
+		for kind in ["Button", "MenuButton"]:
+			th.set_stylebox(state, kind, style)
+		# File and server rows share a surface. Only hover and selection need a fill.
+		var row := style.duplicate() as StyleBoxFlat
+		if state == "normal":
+			row.bg_color = Color.TRANSPARENT
+		elif state in ["pressed", "hover_pressed"]:
+			row.bg_color = Color(0.12, 0.32, 0.52)
+		th.set_stylebox(state, "BrowserRow", row)
+		var captioned := row.duplicate() as StyleBoxFlat
+		captioned.content_margin_right = 50
+		th.set_stylebox(state, "BrowserCaptionRow", captioned)
+	th.set_type_variation("BrowserRow", "Button")
+	th.set_type_variation("BrowserCaptionRow", "Button")
+	# Center a 24 px checkbox in a larger target without painting a second button.
+	th.set_type_variation("LocalFileCheck", "CheckBox")
+	th.set_icon("unchecked", "LocalFileCheck", _make_file_check_icon(false))
+	th.set_icon("checked", "LocalFileCheck", _make_file_check_icon(true))
+	var clear := _browser_surface(Color.TRANSPARENT, 10)
+	var hover := _browser_surface(Color(0.27, 0.52, 0.79, 0.28), 10)
+	hover.expand_margin_left = -4
+	hover.expand_margin_right = -4
+	hover.expand_margin_top = -7
+	hover.expand_margin_bottom = -7
+	for state: String in ["normal", "pressed", "hover", "hover_pressed"]:
+		th.set_stylebox(state, "LocalFileCheck", hover if state.begins_with("hover") else clear)
+	var field := theme.get_stylebox("normal", "LineEdit").duplicate() as StyleBoxFlat
+	field.bg_color = Color(0.055, 0.078, 0.12)
+	field.set_border_width_all(0)
+	th.set_stylebox("normal", "LineEdit", field)
+	# Keep the original focus outline for text entry and keyboard navigation.
+	return th
+
 func _build_network_page(parent: Control) -> Control:
 	var net_root := VBoxContainer.new()
 	net_root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	net_root.add_theme_constant_override("separation", 0)
+	net_root.add_theme_constant_override("separation", 14)
+	net_root.theme = _browser_theme
 	parent.add_child(net_root)
 
-	# Sub-tab bar inside Network: "SMB" and "Jellyfin"
 	var sub_bar := HBoxContainer.new()
-	sub_bar.add_theme_constant_override("separation", 4)
+	sub_bar.add_theme_constant_override("separation", 6)
 	net_root.add_child(sub_bar)
 
-	var sub_panel_bg := Color(0.072, 0.10, 0.15, 0.96)
-	var sub_panel_border := Color(0.28, 0.60, 0.88, 0.56)
-
-	var sub_inactive := StyleBoxFlat.new()
-	sub_inactive.bg_color = Color(0.055, 0.076, 0.115, 0.90)
-	sub_inactive.corner_radius_top_left = 10
-	sub_inactive.corner_radius_top_right = 10
-	sub_inactive.corner_radius_bottom_left = 0
-	sub_inactive.corner_radius_bottom_right = 0
-	sub_inactive.border_width_top = 1
-	sub_inactive.border_width_left = 1
-	sub_inactive.border_width_right = 1
-	sub_inactive.border_width_bottom = 0
-	sub_inactive.border_color = Color(0.22, 0.34, 0.50, 0.45)
-	sub_inactive.content_margin_left = 20
-	sub_inactive.content_margin_right = 20
-	sub_inactive.content_margin_top = 7
-	sub_inactive.content_margin_bottom = 7
-
-	var sub_hover := sub_inactive.duplicate() as StyleBoxFlat
-	sub_hover.bg_color = Color(0.072, 0.10, 0.15, 0.94)
-	sub_hover.border_color = Color(0.30, 0.54, 0.80, 0.65)
-
-	var sub_active := StyleBoxFlat.new()
-	sub_active.bg_color = sub_panel_bg
-	sub_active.corner_radius_top_left = 10
-	sub_active.corner_radius_top_right = 10
-	sub_active.corner_radius_bottom_left = 0
-	sub_active.corner_radius_bottom_right = 0
-	sub_active.border_width_top = 3
-	sub_active.border_width_left = 2
-	sub_active.border_width_right = 2
-	sub_active.border_width_bottom = 0
-	sub_active.border_color = sub_panel_border
-	sub_active.content_margin_left = 20
-	sub_active.content_margin_right = 20
-	sub_active.content_margin_top = 8
-	sub_active.content_margin_bottom = 8
-	sub_active.expand_margin_bottom = 2.0
+	var sub_inactive := _browser_surface(Color.TRANSPARENT, 6)
+	var sub_hover := _browser_surface(Color(0.18, 0.25, 0.35), 6)
+	var sub_active := _browser_surface(Color(0.12, 0.27, 0.42), 6)
 
 	_net_sub_btns.clear()
 	_net_sub_pages.clear()
@@ -1934,7 +1998,7 @@ func _build_network_page(parent: Control) -> Control:
 		_bind_tr(sb, sub_keys[i])
 		sb.toggle_mode = true
 		sb.focus_mode = Control.FOCUS_NONE
-		sb.custom_minimum_size = Vector2(150, 38)
+		sb.custom_minimum_size = Vector2(140, 42)
 		sb.add_theme_font_size_override("font_size", 18)
 		sb.add_theme_stylebox_override("normal", sub_inactive)
 		sb.add_theme_stylebox_override("hover", sub_hover)
@@ -1942,41 +2006,15 @@ func _build_network_page(parent: Control) -> Control:
 		sb.add_theme_stylebox_override("hover_pressed", sub_active)
 		sb.add_theme_color_override("font_color", Color(0.68, 0.77, 0.88))
 		sb.add_theme_color_override("font_hover_color", Color(0.88, 0.94, 1.0))
-		sb.add_theme_color_override("font_pressed_color", Color(0.97, 0.99, 1.0))
+		sb.add_theme_color_override("font_pressed_color", Color(0.55, 0.88, 1.0))
 		sb.add_theme_color_override("font_hover_pressed_color", Color(0.97, 0.99, 1.0))
 		sb.pressed.connect(_select_network_subtab.bind(i))
 		sub_bar.add_child(sb)
 		_net_sub_btns.append(sb)
 
-	var sub_spacer := Control.new()
-	sub_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sub_bar.add_child(sub_spacer)
-
-	# Connected sub-panel container below SMB / DLNA / Jellyfin sub-tabs
-	var sub_panel := PanelContainer.new()
-	sub_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	var sp_style := StyleBoxFlat.new()
-	sp_style.bg_color = sub_panel_bg
-	sp_style.corner_radius_top_left = 0
-	sp_style.corner_radius_top_right = 10
-	sp_style.corner_radius_bottom_left = 10
-	sp_style.corner_radius_bottom_right = 10
-	sp_style.border_width_top = 2
-	sp_style.border_width_bottom = 2
-	sp_style.border_width_left = 2
-	sp_style.border_width_right = 2
-	sp_style.border_color = sub_panel_border
-	sp_style.content_margin_left = 12
-	sp_style.content_margin_right = 12
-	sp_style.content_margin_top = 10
-	sp_style.content_margin_bottom = 10
-	sub_panel.add_theme_stylebox_override("panel", sp_style)
-	net_root.add_child(sub_panel)
-
 	var sub_stack := Control.new()
-	sub_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sub_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	sub_panel.add_child(sub_stack)
+	net_root.add_child(sub_stack)
 
 	_net_sub_pages.append(_build_smb_panel(sub_stack))
 	_net_sub_pages.append(_build_dlna_panel(sub_stack))
@@ -2048,21 +2086,7 @@ func _build_dlna_panel(parent: Control) -> Control:
 	cols.add_theme_constant_override("separation", 18)
 	parent.add_child(cols)
 
-	var box_style := StyleBoxFlat.new()
-	box_style.bg_color = Color(0.08, 0.11, 0.16, 0.95)
-	box_style.corner_radius_top_left = 10
-	box_style.corner_radius_top_right = 10
-	box_style.corner_radius_bottom_left = 10
-	box_style.corner_radius_bottom_right = 10
-	box_style.border_width_top = 2
-	box_style.border_width_bottom = 2
-	box_style.border_width_left = 2
-	box_style.border_width_right = 2
-	box_style.border_color = Color(0.32, 0.45, 0.62, 0.85)
-	box_style.content_margin_left = 10
-	box_style.content_margin_right = 10
-	box_style.content_margin_top = 10
-	box_style.content_margin_bottom = 10
+	var box_style := _browser_surface(Color(0.068, 0.095, 0.145))
 
 	# --- Left Column: Discovered DLNA Servers + Scan button ---
 	var left_col := VBoxContainer.new()
@@ -2086,7 +2110,8 @@ func _build_dlna_panel(parent: Control) -> Control:
 
 	_dlna_scan_btn = Button.new()
 	_dlna_scan_btn.text = _tr("dlna_scan")
-	_dlna_scan_btn.custom_minimum_size = Vector2(104, 38)
+	_dlna_scan_btn.add_theme_font_size_override("font_size", 17)
+	_dlna_scan_btn.custom_minimum_size = Vector2(104, 40)
 	_dlna_scan_btn.pressed.connect(_start_dlna_scan)
 	srv_hdr.add_child(_dlna_scan_btn)
 
@@ -2121,7 +2146,7 @@ func _build_dlna_panel(parent: Control) -> Control:
 	_dlna_up_btn.icon = _make_folder_up_icon()
 	_dlna_up_btn.add_theme_constant_override("h_separation", 6)
 	_dlna_up_btn.add_theme_font_size_override("font_size", 16)
-	_dlna_up_btn.custom_minimum_size = Vector2(84, 38)
+	_dlna_up_btn.custom_minimum_size = Vector2(84, 40)
 	_dlna_up_btn.disabled = true
 	_dlna_up_btn.pressed.connect(_dlna_go_up)
 	list_hdr.add_child(_dlna_up_btn)
@@ -2144,6 +2169,7 @@ func _build_dlna_panel(parent: Control) -> Control:
 	_dlna_path_label.text = ""
 	_dlna_path_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_dlna_path_label.clip_text = true
+	_dlna_path_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_dlna_path_label.add_theme_font_size_override("font_size", 16)
 	_dlna_path_label.add_theme_color_override("font_color", Color(0.55, 0.78, 0.98))
 	list_hdr.add_child(_dlna_path_label)
@@ -2214,6 +2240,7 @@ func _refresh_dlna_server_list() -> void:
 		var shost: String = str(srv.get("host", ""))
 		var is_sel := (not cur_ctrl.is_empty() and str(srv.get("control_url", "")) == cur_ctrl)
 		var b := Button.new()
+		b.theme_type_variation = &"BrowserRow"
 		b.toggle_mode = true
 		b.button_pressed = is_sel
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -2250,6 +2277,7 @@ func _dlna_update_breadcrumb() -> void:
 		for frame in _dlna_nav_stack:
 			parts.append(str(frame.get("name", "")))
 		_dlna_path_label.text = " / ".join(parts)
+		_dlna_path_label.tooltip_text = _dlna_path_label.text
 	if _dlna_up_btn:
 		_dlna_up_btn.disabled = (_dlna_nav_stack.size() <= 1)
 	if _dlna_search_btn:
@@ -2324,6 +2352,7 @@ func _render_dlna_file_list(items: Array, target_scroll: int) -> void:
 		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		row_btn.clip_text = true
 		row_btn.custom_minimum_size = Vector2(0, 50)
+		row_btn.theme_type_variation = &"BrowserRow"
 		if is_dir:
 			var obj_id: String = str(d.get("object_id", ""))
 			var cc: int = int(d.get("child_count", -1))
@@ -2425,26 +2454,11 @@ func _build_smb_panel(parent: Control) -> Control:
 	_smb_add_btn.icon = _make_plus_icon()
 	_smb_add_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_smb_add_btn.focus_mode = Control.FOCUS_NONE
-	_smb_add_btn.custom_minimum_size = Vector2(44, 38)
+	_smb_add_btn.custom_minimum_size = Vector2(44, 40)
 	_smb_add_btn.pressed.connect(_open_smb_add_dialog)
 	srv_hdr.add_child(_smb_add_btn)
 
-	var box_style := StyleBoxFlat.new()
-	box_style.bg_color = Color(0.08, 0.11, 0.16, 0.95)
-	box_style.corner_radius_top_left = 10
-	box_style.corner_radius_top_right = 10
-	box_style.corner_radius_bottom_left = 10
-	box_style.corner_radius_bottom_right = 10
-	box_style.border_width_top = 2
-	box_style.border_width_bottom = 2
-	box_style.border_width_left = 2
-	box_style.border_width_right = 2
-	box_style.border_color = Color(0.32, 0.45, 0.62, 0.85)
-	box_style.content_margin_left = 10
-	box_style.content_margin_right = 10
-	box_style.content_margin_top = 10
-	box_style.content_margin_bottom = 10
-
+	var box_style := _browser_surface(Color(0.068, 0.095, 0.145))
 	var prev_panel := PanelContainer.new()
 	prev_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	prev_panel.add_theme_stylebox_override("panel", box_style)
@@ -2476,7 +2490,7 @@ func _build_smb_panel(parent: Control) -> Control:
 	_smb_up_btn.icon = _make_folder_up_icon()
 	_smb_up_btn.add_theme_constant_override("h_separation", 6)
 	_smb_up_btn.add_theme_font_size_override("font_size", 16)
-	_smb_up_btn.custom_minimum_size = Vector2(84, 38)
+	_smb_up_btn.custom_minimum_size = Vector2(84, 40)
 	_smb_up_btn.disabled = true
 	_smb_up_btn.pressed.connect(_smb_go_up)
 	list_hdr.add_child(_smb_up_btn)
@@ -2511,6 +2525,7 @@ func _build_smb_panel(parent: Control) -> Control:
 	_smb_path_label.text = ""
 	_smb_path_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_smb_path_label.clip_text = true
+	_smb_path_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_smb_path_label.add_theme_font_size_override("font_size", 16)
 	_smb_path_label.add_theme_color_override("font_color", Color(0.55, 0.78, 0.98))
 	list_hdr.add_child(_smb_path_label)
@@ -2994,6 +3009,7 @@ func _refresh_smb_prev_list() -> void:
 		var pwd: String = str(entry.get("pass", ""))
 		var is_sel := (not active_srv.is_empty()) and (srv.strip_edges().to_lower() == active_srv)
 		var b := Button.new()
+		b.theme_type_variation = &"BrowserRow"
 		b.toggle_mode = true
 		b.button_pressed = is_sel
 		b.text = srv if usr.is_empty() else "%s\n(%s)" % [srv, usr]
@@ -3073,6 +3089,7 @@ func _on_smb_list_received(result: Dictionary) -> void:
 	if not _smb_cur_path.is_empty():
 		path_disp += "/" + _smb_cur_path
 	_smb_path_label.text = path_disp
+	_smb_path_label.tooltip_text = path_disp
 	_smb_up_btn.disabled = _smb_cur_share.is_empty()
 	if _smb_search_btn:
 		_smb_search_btn.disabled = _smb_cur_share.is_empty()
@@ -3129,6 +3146,7 @@ func _render_smb_file_list(items: Array, restore_target: int) -> void:
 		row_btn.clip_text = true
 		row_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row_btn.custom_minimum_size = Vector2(0, 50)
+		row_btn.theme_type_variation = &"BrowserRow"
 
 		var sel_key := _norm_match_key(item_share + "/" + item_path)
 		var sel_desc := {
@@ -3228,21 +3246,8 @@ func _build_library_page(parent: Control) -> Control:
 	cols.add_theme_constant_override("separation", 14)
 	parent.add_child(cols)
 
-	var box_style := StyleBoxFlat.new()
-	box_style.bg_color = Color(0.08, 0.11, 0.16, 0.95)
-	box_style.corner_radius_top_left = 10
-	box_style.corner_radius_top_right = 10
-	box_style.corner_radius_bottom_left = 10
-	box_style.corner_radius_bottom_right = 10
-	box_style.border_width_top = 2
-	box_style.border_width_bottom = 2
-	box_style.border_width_left = 2
-	box_style.border_width_right = 2
-	box_style.border_color = Color(0.32, 0.45, 0.62, 0.85)
-	box_style.content_margin_left = 10
-	box_style.content_margin_right = 10
-	box_style.content_margin_top = 10
-	box_style.content_margin_bottom = 10
+	cols.theme = _browser_theme
+	var box_style := _browser_surface(Color(0.068, 0.095, 0.145))
 
 	# --- Left Column: Android Storage Volumes (auto-shown when USB OTG drive is connected) ---
 	_android_storage_col = VBoxContainer.new()
@@ -3256,7 +3261,7 @@ func _build_library_page(parent: Control) -> Control:
 	stor_lbl.clip_text = true
 	stor_lbl.add_theme_font_size_override("font_size", 18)
 	stor_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
-	stor_lbl.custom_minimum_size = Vector2(0, 38)
+	stor_lbl.custom_minimum_size = Vector2(0, 40)
 	stor_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_android_storage_col.add_child(stor_lbl)
 
@@ -3281,7 +3286,7 @@ func _build_library_page(parent: Control) -> Control:
 	var page := VBoxContainer.new()
 	page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	page.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	page.add_theme_constant_override("separation", 10)
+	page.add_theme_constant_override("separation", 8)
 	cols.add_child(page)
 
 	var list_hdr := HBoxContainer.new()
@@ -3293,7 +3298,7 @@ func _build_library_page(parent: Control) -> Control:
 	_win_local_up_btn.icon = _make_folder_up_icon()
 	_win_local_up_btn.add_theme_constant_override("h_separation", 6)
 	_win_local_up_btn.add_theme_font_size_override("font_size", 16)
-	_win_local_up_btn.custom_minimum_size = Vector2(84, 38)
+	_win_local_up_btn.custom_minimum_size = Vector2(84, 40)
 	_win_local_up_btn.disabled = true
 	_win_local_up_btn.pressed.connect(_win_local_go_up)
 	list_hdr.add_child(_win_local_up_btn)
@@ -3371,21 +3376,8 @@ func _build_win_local_browser_page(parent: Control) -> Control:
 	cols.add_theme_constant_override("separation", 18)
 	parent.add_child(cols)
 
-	var box_style := StyleBoxFlat.new()
-	box_style.bg_color = Color(0.08, 0.11, 0.16, 0.95)
-	box_style.corner_radius_top_left = 10
-	box_style.corner_radius_top_right = 10
-	box_style.corner_radius_bottom_left = 10
-	box_style.corner_radius_bottom_right = 10
-	box_style.border_width_top = 2
-	box_style.border_width_bottom = 2
-	box_style.border_width_left = 2
-	box_style.border_width_right = 2
-	box_style.border_color = Color(0.32, 0.45, 0.62, 0.85)
-	box_style.content_margin_left = 10
-	box_style.content_margin_right = 10
-	box_style.content_margin_top = 10
-	box_style.content_margin_bottom = 10
+	cols.theme = _browser_theme
+	var box_style := _browser_surface(Color(0.068, 0.095, 0.145))
 
 	# --- Left Column: Windows Drive List ---
 	var left_col := VBoxContainer.new()
@@ -3400,7 +3392,7 @@ func _build_win_local_browser_page(parent: Control) -> Control:
 	drv_lbl.clip_text = true
 	drv_lbl.add_theme_font_size_override("font_size", 18)
 	drv_lbl.add_theme_color_override("font_color", Color(0.86, 0.92, 1.0))
-	drv_lbl.custom_minimum_size = Vector2(0, 38)
+	drv_lbl.custom_minimum_size = Vector2(0, 40)
 	drv_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	left_col.add_child(drv_lbl)
 
@@ -3438,7 +3430,7 @@ func _build_win_local_browser_page(parent: Control) -> Control:
 	_win_local_up_btn.icon = _make_folder_up_icon()
 	_win_local_up_btn.add_theme_constant_override("h_separation", 6)
 	_win_local_up_btn.add_theme_font_size_override("font_size", 16)
-	_win_local_up_btn.custom_minimum_size = Vector2(84, 38)
+	_win_local_up_btn.custom_minimum_size = Vector2(84, 40)
 	_win_local_up_btn.disabled = true
 	_win_local_up_btn.pressed.connect(_win_local_go_up)
 	list_hdr.add_child(_win_local_up_btn)
@@ -3558,6 +3550,7 @@ func _refresh_win_drive_list() -> void:
 		var dname: String = str(entry.get("name", ""))
 		var dpath: String = str(entry.get("path", ""))
 		var b := Button.new()
+		b.theme_type_variation = &"BrowserRow"
 		b.text = dname
 		b.icon = _make_hdd_icon()
 		b.add_theme_constant_override("h_separation", 8)
@@ -3654,6 +3647,7 @@ func _render_android_storage_sidebar() -> void:
 		b.custom_minimum_size = Vector2(0, 50)
 		b.add_theme_font_size_override("font_size", 15)
 		b.add_theme_constant_override("h_separation", 8)
+		b.theme_type_variation = &"BrowserRow"
 		b.icon = _make_usb_icon() if is_usb else _make_hdd_icon()
 		if not is_usb:
 			b.text = _tr("local_internal")
@@ -3794,6 +3788,7 @@ func _render_win_local_file_list(items: Array, restore_target: int) -> void:
 			continue
 
 		var row_btn := Button.new()
+		row_btn.theme_type_variation = &"BrowserRow"
 		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		row_btn.clip_text = true
 		row_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -3813,10 +3808,11 @@ func _render_win_local_file_list(items: Array, restore_target: int) -> void:
 		if _local_modify_mode and not sel_key.is_empty():
 			var hbox := HBoxContainer.new()
 			hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			hbox.add_theme_constant_override("separation", 8)
+			hbox.add_theme_constant_override("separation", 0)
 			cb = CheckBox.new()
+			cb.theme_type_variation = &"LocalFileCheck"
 			cb.focus_mode = Control.FOCUS_NONE
-			cb.custom_minimum_size = Vector2(36, 50)
+			cb.custom_minimum_size = Vector2(44, 50)
 			cb.button_pressed = _local_selected.has(sel_key)
 			cb.toggled.connect(func(checked: bool):
 				if checked:
@@ -4245,21 +4241,7 @@ func _build_jellyfin_page(parent: Control) -> Control:
 
 	var act_panel := PanelContainer.new()
 	act_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	var act_style := StyleBoxFlat.new()
-	act_style.bg_color = Color(0.065, 0.09, 0.135, 0.95)
-	act_style.corner_radius_top_left = 10
-	act_style.corner_radius_top_right = 10
-	act_style.corner_radius_bottom_left = 10
-	act_style.corner_radius_bottom_right = 10
-	act_style.border_width_top = 1
-	act_style.border_width_bottom = 1
-	act_style.border_width_left = 1
-	act_style.border_width_right = 1
-	act_style.border_color = Color(0.24, 0.42, 0.62, 0.55)
-	act_style.content_margin_left = 14
-	act_style.content_margin_right = 14
-	act_style.content_margin_top = 10
-	act_style.content_margin_bottom = 10
+	var act_style := _browser_surface(Color(0.068, 0.095, 0.145), 14)
 	act_panel.add_theme_stylebox_override("panel", act_style)
 	body_vbox.add_child(act_panel)
 
@@ -4440,8 +4422,8 @@ func _on_jellyfin_activity(msg: String) -> void:
 			break
 
 func _on_jellyfin_cast_started() -> void:
-	if _webview_root and _webview_root.visible:
-		_close_webview()
+	if controller and controller.is_webview_open():
+		controller.set_webview_open(false)
 	_close_jf_keyboard()
 	_select_tab(0)
 
@@ -4572,21 +4554,7 @@ func _build_emby_page(parent: Control) -> Control:
 
 	var act_panel := PanelContainer.new()
 	act_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	var act_style := StyleBoxFlat.new()
-	act_style.bg_color = Color(0.065, 0.09, 0.135, 0.95)
-	act_style.corner_radius_top_left = 10
-	act_style.corner_radius_top_right = 10
-	act_style.corner_radius_bottom_left = 10
-	act_style.corner_radius_bottom_right = 10
-	act_style.border_width_top = 1
-	act_style.border_width_bottom = 1
-	act_style.border_width_left = 1
-	act_style.border_width_right = 1
-	act_style.border_color = Color(0.24, 0.42, 0.62, 0.55)
-	act_style.content_margin_left = 14
-	act_style.content_margin_right = 14
-	act_style.content_margin_top = 10
-	act_style.content_margin_bottom = 10
+	var act_style := _browser_surface(Color(0.068, 0.095, 0.145), 14)
 	act_panel.add_theme_stylebox_override("panel", act_style)
 	body_vbox.add_child(act_panel)
 
@@ -4767,8 +4735,8 @@ func _on_emby_activity(msg: String) -> void:
 			break
 
 func _on_emby_cast_started() -> void:
-	if _webview_root and _webview_root.visible:
-		_close_webview()
+	if controller and controller.is_webview_open():
+		controller.set_webview_open(false)
 	_close_emby_keyboard()
 	_select_tab(0)
 
@@ -4803,10 +4771,12 @@ func _load_url_history() -> void:
 		if saved is Array:
 			for entry in saved:
 				var s := str(entry).strip_edges()
-				if not s.is_empty() and s not in _url_history:
+				if not s.is_empty() and s not in _url_history and not PlayerController.is_sensitive_web_url(s):
 					_url_history.append(s)
 					if _url_history.size() >= MAX_URL_HISTORY:
 						break
+			if saved.size() != _url_history.size():
+				_save_url_history()
 
 func _save_url_history() -> void:
 	var cfg := ConfigFile.new()
@@ -4815,7 +4785,7 @@ func _save_url_history() -> void:
 
 func _record_url_history(url: String) -> void:
 	var trimmed := url.strip_edges()
-	if trimmed.is_empty():
+	if trimmed.is_empty() or PlayerController.is_sensitive_web_url(trimmed):
 		return
 	var existing_idx := _url_history.find(trimmed)
 	if existing_idx != -1:
@@ -5119,6 +5089,9 @@ func _on_settings_changed(proj: int, sub_mode: int, stereo: int, swap: bool) -> 
 			_sub_mode_btns[0].set_pressed_no_signal(true)
 			_sub_mode_btns[1].visible = false
 
+	# VR360 has just one mode, so both ends should be rounded.
+	_sub_mode_btns[0].theme_type_variation = &"PlayerLeft" if _sub_mode_btns[1].visible else &""
+
 	for i in range(_stereo_btns.size()):
 		_stereo_btns[i].set_pressed_no_signal(i == stereo)
 	_swap_btn.set_pressed_no_signal(swap)
@@ -5235,6 +5208,7 @@ func _on_media_list_received(items: Array) -> void:
 		var size_str := ("%.0f KB" % (float(size_bytes) / 1024.0)) if size_bytes < 1048576 else ("%.1f MB" % (float(size_bytes) / 1048576.0))
 
 		var row_btn := Button.new()
+		row_btn.theme_type_variation = &"BrowserRow"
 		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		row_btn.custom_minimum_size = Vector2(0, 56)
 		var meta := size_str
@@ -5412,6 +5386,21 @@ func _build_webview_overlay() -> void:
 	_web_touch_area.gui_input.connect(_on_web_touch_input)
 	_webview_root.add_child(_web_touch_area)
 
+	if OS.get_name() == "Windows":
+		var web_bg := ColorRect.new()
+		web_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+		web_bg.color = Color(0.06, 0.08, 0.12, 1.0)
+		web_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_web_touch_area.add_child(web_bg)
+
+		_web_tex_rect = TextureRect.new()
+		_web_tex_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_web_tex_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_web_tex_rect.stretch_mode = TextureRect.STRETCH_SCALE
+		_web_tex_rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		_web_tex_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_web_touch_area.add_child(_web_tex_rect)
+
 	# Visual resize border frame + corner grip accents (mouse_filter = IGNORE so touches pass through)
 	var border_frame := Panel.new()
 	border_frame.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -5448,7 +5437,7 @@ func _build_webview_overlay() -> void:
 		grip.offset_bottom = -4.0
 		_web_touch_area.add_child(grip)
 
-	if OS.get_name() != "Android":
+	if OS.get_name() != "Android" and OS.get_name() != "Windows":
 		var preview_bg := ColorRect.new()
 		preview_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 		preview_bg.color = Color(0.94, 0.96, 0.99, 0.92)
@@ -5804,15 +5793,7 @@ func _make_subtitle_badge_icon() -> ImageTexture:
 	return _sub_badge_icon
 
 func _attach_subtitle_badge(btn: Button) -> void:
-	if _sub_row_styles.is_empty() and theme != null:
-		for st_name in ["normal", "hover", "pressed", "focus"]:
-			var base := theme.get_stylebox(st_name, "Button")
-			if base is StyleBoxFlat:
-				var sb := base.duplicate() as StyleBoxFlat
-				sb.content_margin_right = 50.0
-				_sub_row_styles[st_name] = sb
-	for st_name in _sub_row_styles.keys():
-		btn.add_theme_stylebox_override(st_name, _sub_row_styles[st_name])
+	btn.theme_type_variation = &"BrowserCaptionRow"
 	var badge := TextureRect.new()
 	badge.name = "SubtitleBadge"
 	badge.texture = _make_subtitle_badge_icon()
@@ -5906,12 +5887,8 @@ func _apply_last_played_highlight(btn: Button) -> void:
 		btn.remove_theme_color_override("font_hover_color")
 		if prog_bg != null:
 			prog_bg.visible = false
-		if has_sub and not _sub_row_styles.is_empty():
-			for st_name in _sub_row_styles.keys():
-				btn.add_theme_stylebox_override(st_name, _sub_row_styles[st_name])
-		else:
-			for st_name in ["normal", "hover", "pressed", "focus"]:
-				btn.remove_theme_stylebox_override(st_name)
+		for st_name in ["normal", "hover", "pressed", "focus"]:
+			btn.remove_theme_stylebox_override(st_name)
 
 func _refresh_all_last_played_highlights() -> void:
 	for container in [_file_list, _smb_file_list, _dlna_file_list]:
@@ -6561,12 +6538,7 @@ func _set_help_view(view_id: int) -> void:
 		_help_scroll.scroll_vertical = 0
 
 func _open_webview_url(url: String) -> void:
-	if OS.get_name() == "Windows":
-		OS.shell_open(url)
-		return
 	_open_webview()
-	if _web_url_input:
-		_web_url_input.text = url
 	if controller:
 		controller.webview_load_url(url)
 
@@ -6582,27 +6554,12 @@ func _open_webview() -> void:
 	_close_privacy_claim()
 	_close_search_overlay()
 	_close_confirm_delete()
-	_close_web_history_dropdown()
-	_close_web_keyboard()
-	if _main_panel_bg:
-		_main_panel_bg.visible = false
-	if _webview_root:
-		_webview_root.visible = true
-	if _web_url_input and controller and not controller.get_webview_last_url().is_empty():
-		_web_url_input.text = controller.get_webview_last_url()
 	if controller:
 		controller.set_webview_open(true)
 
 func _close_webview() -> void:
-	_close_web_history_dropdown()
-	_close_web_keyboard()
-	_web_touch_down = false
-	if _webview_root:
-		_webview_root.visible = false
 	if controller:
 		controller.set_webview_open(false)
-	if _main_panel_bg:
-		_main_panel_bg.visible = true
 
 func _set_web_kb_target(target: int) -> void:
 	_web_kb_target = target
@@ -6680,11 +6637,15 @@ func _on_webview_curved_changed(curved: bool) -> void:
 		_web_curve_btn.set_pressed_no_signal(curved)
 		_web_curve_btn.text = _tr("mode_curve") if curved else _tr("mode_flat")
 
+func _on_webview_texture_updated(tex: Texture2D) -> void:
+	if _web_tex_rect:
+		_web_tex_rect.texture = tex
+
 func _on_webview_video_link_clicked(url: String) -> void:
 	var trimmed := url.strip_edges()
 	if trimmed.is_empty():
 		return
-	if _url_input:
+	if _url_input and not PlayerController.is_sensitive_web_url(trimmed):
 		_url_input.text = trimmed
 	_record_url_history(trimmed)
 	_close_webview()
@@ -6711,13 +6672,18 @@ func _on_web_touch_input(event: InputEvent) -> void:
 			elif _web_touch_down:
 				_web_touch_down = false
 				controller.webview_touch(2, wx, wy)
+		elif mb.button_index == MOUSE_BUTTON_RIGHT:
+			controller.webview_right_click(mb.pressed, wx, wy)
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			controller.webview_scroll(-120.0, wx, wy)
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			controller.webview_scroll(120.0, wx, wy)
-	elif event is InputEventMouseMotion and _web_touch_down:
+	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
-		controller.webview_touch(1, mm.position.x * sx, mm.position.y * sy)
+		if _web_touch_down:
+			controller.webview_touch(1, mm.position.x * sx, mm.position.y * sy)
+		elif OS.get_name() == "Windows":
+			controller.webview_mouse_move(mm.position.x * sx, mm.position.y * sy)
 
 func _tr(key: String, args: Array = []) -> String:
 	return I18nScript.t(_lang, key, args)

@@ -10,6 +10,7 @@ signal clicked_outside_ui
 signal drag_updated(pointer: Node, dragging: bool, origin: Vector3, forward: Vector3)
 signal ui_title_drag_updated(pointer: Node, dragging: bool, origin: Vector3, forward: Vector3)
 signal scroll_updated(hover_pos: Vector2, hovering_ui: bool, scroll_delta_px: float)
+signal webview_scroll_updated(hover_pos: Vector2, hovering_wv: bool, scroll_delta_px: float)
 signal seek_requested(delta_ms: int)
 signal webview_resize_updated(pointer: Node, resizing: bool, edge: Vector2i, origin: Vector3, forward: Vector3)
 signal user_button_or_pinch_pressed
@@ -26,6 +27,10 @@ signal user_button_or_pinch_pressed
 @export var pin_panel_node: Node3D
 @export var pin_viewport: SubViewport
 @export var pin_panel_size: Vector2 = Vector2(0.62, 0.76)
+@export var webview_panel_node: Node3D
+@export var webview_viewport: SubViewport
+@export var webview_panel_size: Vector2 = Vector2(1.92, 1.14)
+@export var webview_curve_radius: float = 0.0
 @export var controller_mesh: Node3D
 @export var controller_model_node: Node3D
 @export var hand_tracker_node: Node3D
@@ -68,6 +73,7 @@ var _suppress_click_until_release: bool = false
 var _pending_show_ui_on_release: bool = false
 var _dragging_ui_title: bool = false
 var title_bar_hit_test: Callable = Callable()
+var webview_control_hit_test: Callable = Callable()
 var _stick_seek_dir: int = 0
 var _stick_seek_repeat_timer: float = 0.0
 var webview_resize_enabled: bool = false
@@ -667,20 +673,40 @@ func _process(delta: float) -> void:
 	var hover_resize_edge := Vector2i.ZERO
 
 	if ui_panel_node and ui_panel_node.visible and ui_viewport:
-		var res := _intersect_ui_plane(origin, forward, webview_resize_enabled)
-		if res.hit:
+		var res := _intersect_flat_panel(ui_panel_node, ui_panel_size, origin, forward, false)
+		if res.hit and res.inside:
 			hit_dist = res.distance
 			hit_point = res.point
 			hit_normal = res.normal
 			hit_local = res.local
-			if res.inside:
-				hitting = true
-				hit_uv = res.uv
-				hit_vp = ui_viewport
-				hit_panel_node = ui_panel_node
-				hit_panel_size = ui_panel_size
-			if webview_resize_enabled and not gripping:
-				hover_resize_edge = _detect_resize_edge(hit_local)
+			hitting = true
+			hit_uv = res.uv
+			hit_vp = ui_viewport
+			hit_panel_node = ui_panel_node
+			hit_panel_size = ui_panel_size
+
+	if webview_panel_node and webview_panel_node.visible and webview_viewport:
+		var wv_res := _intersect_panel_maybe_curved(webview_panel_node, webview_panel_size, webview_curve_radius, origin, forward, webview_resize_enabled)
+		if wv_res.hit and wv_res.distance < hit_dist:
+			var edge_chk := _detect_resize_edge(wv_res.local, webview_panel_size) if (webview_resize_enabled and not gripping) else Vector2i.ZERO
+			if edge_chk != Vector2i.ZERO and wv_res.inside and webview_control_hit_test.is_valid():
+				if webview_control_hit_test.call(_uv_to_viewport(wv_res.uv, webview_viewport)):
+					edge_chk = Vector2i.ZERO
+			if wv_res.inside or edge_chk != Vector2i.ZERO:
+				hit_dist = wv_res.distance
+				hit_point = wv_res.point
+				hit_normal = wv_res.normal
+				hit_local = wv_res.local
+				if wv_res.inside:
+					hitting = true
+					hit_uv = wv_res.uv
+					hit_vp = webview_viewport
+					hit_panel_node = webview_panel_node
+					hit_panel_size = webview_panel_size
+				else:
+					hitting = false
+					hit_vp = null
+				hover_resize_edge = edge_chk
 
 	if aux_panel_node and aux_panel_node.visible and aux_viewport:
 		var aux_res := _intersect_flat_panel(aux_panel_node, aux_panel_size, origin, forward, false)
@@ -743,7 +769,7 @@ func _process(delta: float) -> void:
 	_hovering_ui = hitting or on_resize_border or _dragging_ui_title
 
 	# Show laser beam & cursor when pointing at any UI window, resizing border, dragging surface/title, or holding controller.
-	var any_panel_visible := (ui_panel_node != null and ui_panel_node.visible) or (aux_panel_node != null and aux_panel_node.visible) or (pin_panel_node != null and pin_panel_node.visible)
+	var any_panel_visible := (ui_panel_node != null and ui_panel_node.visible) or (webview_panel_node != null and webview_panel_node.visible) or (aux_panel_node != null and aux_panel_node.visible) or (pin_panel_node != null and pin_panel_node.visible)
 	var suppress_ctrl_ray := _is_windows and (not _using_hand) and hide_controller_visuals
 	var show_ray := (not suppress_ctrl_ray) and (gripping or _dragging_ui_title or hitting or on_resize_border or (not _using_hand and any_panel_visible))
 	_ray_mesh.visible = show_ray
@@ -769,12 +795,17 @@ func _process(delta: float) -> void:
 	# - Up/Down: scroll UI lists when UI is visible.
 	if not _using_hand and controller_active:
 		var stick := _controller.get_vector2("primary")
-		if ui_panel_node and ui_panel_node.visible and absf(stick.y) > STICK_SCROLL_DEADZONE:
+		if absf(stick.y) > STICK_SCROLL_DEADZONE:
 			var mag := (absf(stick.y) - STICK_SCROLL_DEADZONE) / (1.0 - STICK_SCROLL_DEADZONE)
 			# Stick up (+Y) scrolls up (decreases scroll_vertical); stick down (-Y) scrolls down.
 			var delta_px := -signf(stick.y) * mag * STICK_SCROLL_SPEED * delta
-			var vp_pos := _uv_to_viewport(hit_uv, ui_viewport) if (hitting and hit_vp == ui_viewport and ui_viewport) else Vector2(-1.0, -1.0)
-			scroll_updated.emit(vp_pos, hitting and hit_vp == ui_viewport, delta_px)
+			var scroll_wv := (webview_panel_node != null and webview_panel_node.visible and webview_viewport != null) and ((hitting and hit_vp == webview_viewport) or (ui_panel_node == null or not ui_panel_node.visible))
+			if scroll_wv:
+				var wv_pos := _uv_to_viewport(hit_uv, webview_viewport) if (hitting and hit_vp == webview_viewport) else Vector2(-1.0, -1.0)
+				webview_scroll_updated.emit(wv_pos, hitting and hit_vp == webview_viewport, delta_px)
+			elif ui_panel_node and ui_panel_node.visible:
+				var vp_pos := _uv_to_viewport(hit_uv, ui_viewport) if (hitting and hit_vp == ui_viewport and ui_viewport) else Vector2(-1.0, -1.0)
+				scroll_updated.emit(vp_pos, hitting and hit_vp == ui_viewport, delta_px)
 
 		var horiz_dominant := absf(stick.x) > absf(stick.y)
 		if _stick_seek_dir == 0:
@@ -910,15 +941,16 @@ func _update_hand_visuals(tracker: XRHandTracker) -> void:
 			var jxf := origin_xf * tracker.get_hand_joint_transform(i)
 			_joint_meshes[i].global_position = jxf.origin
 
-func _detect_resize_edge(hit_local: Vector2) -> Vector2i:
-	var half_w := ui_panel_size.x * 0.5
-	var half_h := ui_panel_size.y * 0.5
+func _detect_resize_edge(hit_local: Vector2, panel_size: Vector2 = Vector2.ZERO) -> Vector2i:
+	var psz := panel_size if panel_size.x > 0.01 else webview_panel_size
+	var half_w := psz.x * 0.5
+	var half_h := psz.y * 0.5
 	# Must be within outer grab margin of the window rectangle.
 	if absf(hit_local.x) > half_w + RESIZE_OUTER_MARGIN or absf(hit_local.y) > half_h + RESIZE_OUTER_MARGIN:
 		return Vector2i.ZERO
 	var ex := 0
 	var ey := 0
-	# Avoid stealing clicks from the top toolbar buttons (especially red X on upper-right) inside the top 76 px.
+	# Avoid stealing clicks from the top toolbar buttons (especially Resize & red X on upper-right) inside the top 76 px.
 	var in_top_toolbar := hit_local.y > (half_h - 0.12) and hit_local.y <= half_h
 	if not in_top_toolbar:
 		if hit_local.x >= half_w - RESIZE_INNER_MARGIN:
@@ -928,21 +960,23 @@ func _detect_resize_edge(hit_local: Vector2) -> Vector2i:
 		if hit_local.y <= -half_h + RESIZE_INNER_MARGIN:
 			ey = -1
 	# Outer rim of top edge (above the toolbar) also allows resizing top height cleanly.
-	if hit_local.y >= half_h - 0.015 and hit_local.y <= half_h + RESIZE_OUTER_MARGIN and hit_local.x < half_w - 0.16:
+	if hit_local.y >= half_h - 0.015 and hit_local.y <= half_h + RESIZE_OUTER_MARGIN and hit_local.x < half_w - 0.24:
 		ey = 1
 	return Vector2i(ex, ey)
 
-func _intersect_ui_plane(origin: Vector3, direction: Vector3, allow_outer_margin: bool = false) -> Dictionary:
-	var panel_xf := ui_panel_node.global_transform
-	var half_w := ui_panel_size.x * 0.5
-	var half_h := ui_panel_size.y * 0.5
+func _intersect_panel_maybe_curved(panel_node: Node3D, panel_size: Vector2, curve_r: float, origin: Vector3, direction: Vector3, allow_outer_margin: bool = false) -> Dictionary:
+	if panel_node == null:
+		return { "hit": false }
+	var panel_xf := panel_node.global_transform
+	var half_w := panel_size.x * 0.5
+	var half_h := panel_size.y * 0.5
 	var margin := RESIZE_OUTER_MARGIN if allow_outer_margin else 0.0
 
-	if ui_curve_radius > 0.01:
+	if curve_r > 0.01:
 		var inv_xf := panel_xf.affine_inverse()
 		var ro := inv_xf * origin
 		var rd := ((inv_xf * (origin + direction)) - ro).normalized()
-		var r := ui_curve_radius
+		var r := curve_r
 		var oz := ro.z - r
 		var a := rd.x * rd.x + rd.z * rd.z
 		if a < 0.000001:
@@ -976,8 +1010,8 @@ func _intersect_ui_plane(origin: Vector3, direction: Vector3, allow_outer_margin
 			return { "hit": false }
 		var local_normal := Vector3(-sin(theta), 0.0, cos(theta))
 		var world_normal := (panel_xf.basis * local_normal).normalized()
-		var u_c := clampf((arc_x + half_w) / ui_panel_size.x, 0.0, 1.0)
-		var v_c := clampf(1.0 - ((local_y + half_h) / ui_panel_size.y), 0.0, 1.0)
+		var u_c := clampf((arc_x + half_w) / panel_size.x, 0.0, 1.0)
+		var v_c := clampf(1.0 - ((local_y + half_h) / panel_size.y), 0.0, 1.0)
 		return {
 			"hit": true,
 			"inside": inside_c,
@@ -988,7 +1022,7 @@ func _intersect_ui_plane(origin: Vector3, direction: Vector3, allow_outer_margin
 			"uv": Vector2(u_c, v_c)
 		}
 
-	return _intersect_flat_panel(ui_panel_node, ui_panel_size, origin, direction, allow_outer_margin)
+	return _intersect_flat_panel(panel_node, panel_size, origin, direction, allow_outer_margin)
 
 func _intersect_flat_panel(panel_node: Node3D, panel_size: Vector2, origin: Vector3, direction: Vector3, allow_outer_margin: bool = false) -> Dictionary:
 	if panel_node == null:

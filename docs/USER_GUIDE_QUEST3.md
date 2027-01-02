@@ -4,7 +4,10 @@
 
 # PW VR Player — Meta Quest 3 / Standalone XR User Guide
 
-Welcome to **PW VR Player** (**v1.6.0**) for **Meta Quest 3 / 2 / Pro**, **Pico**, and **Samsung Galaxy XR (Android XR)**. This guide covers installation, **USB OTG external drives** (exFAT / FAT32 / NTFS), **HEIC & Apple Spatial Photos**, **Frame Sequential 3D**, **DeoVR Alpha-Pack Passthrough**, **Quest 3 Boundary ON/OFF**, the independent 3D **Video Adjustment & Audio Delay** window, **Kiosk Mode & 4-Digit PIN**, **Hand Tracking** (with expanded Left-Hand Pinch Menu sliders), VR controller & title-bar drag controls, the unified **File Manager Toolbar** (Search, Sort, Modify), every UI tab, and automatic format detection.
+> [!WARNING]
+> **Upgrading Pico or Android XR to v1.7.0:** The production signing key has replaced the old debug key. Before uninstalling the old build, note your settings and server details and back up files in app-private storage. Uninstalling clears app data, including playback history. Install the matching APK after removal. On Quest, update in place as usual.
+
+Welcome to **PW VR Player** (**v1.7.0**) for **Meta Quest 3 / 2 / Pro**, **Pico**, and **Samsung Galaxy XR (Android XR)**. This guide covers installation, **USB OTG external drives** (exFAT / FAT32 / NTFS), **HEIC & Apple Spatial Photos**, **Frame Sequential 3D**, **DeoVR Alpha-Pack Passthrough**, **Quest 3 Boundary ON/OFF**, the **WebView** browser with optional Plex playback, **color profiles & Audio Delay**, **Kiosk Mode & 4-Digit PIN**, **Hand Tracking** (with expanded Left-Hand Pinch Menu sliders), VR controller & title-bar drag controls, the unified **File Manager Toolbar** (Search, Sort, Modify), every UI tab, and automatic format detection.
 
 > Looking for the PCVR version? See the **[Windows OpenXR User Guide](USER_GUIDE_WINDOWS.md)**.
 
@@ -20,10 +23,11 @@ Welcome to **PW VR Player** (**v1.6.0**) for **Meta Quest 3 / 2 / Pro**, **Pico*
 6. [Standalone 3D Video Adjustment Window](#6-standalone-3d-video-adjustment-window)
 7. [Kiosk Mode & 4-Digit PIN Lock](#7-kiosk-mode--4-digit-pin-lock)
 8. [Network Tab — SMB, DLNA, Jellyfin & Emby](#8-network-tab--smb-dlna-jellyfin--emby)
-9. [Local Files Tab](#9-local-files-tab)
+9. [Local Files Tab & USB OTG Drives](#9-local-files-tab--usb-otg-drives)
 10. [Stream URL Tab](#10-stream-url-tab)
 11. [Help Tab](#11-help-tab)
 12. [WebView (In-VR Browser)](#12-webview-in-vr-browser)
+    - [Plex Web and native playback](#plex-web-and-native-playback)
 13. [Automatic 3D / VR Filename Detection](#13-automatic-3d--vr-filename-detection)
 
 ---
@@ -31,16 +35,16 @@ Welcome to **PW VR Player** (**v1.6.0**) for **Meta Quest 3 / 2 / Pro**, **Pico*
 ## 1. Installation & Quick Start
 
 1. Download the APK for your headset from the [GitHub Releases](https://github.com/philpw99/PW-VR-Player/releases) page:
-   - **Meta Quest 3 / 2 / Pro:** `PW-VR-Player-v1.6.0-Quest3.apk`
-   - **Pico:** `PW-VR-Player-v1.6.0-Pico.apk`
-   - **Samsung Galaxy XR / Android XR:** `PW-VR-Player-v1.6.0-AndroidXR.apk`
-2. Sideload onto your headset via SideQuest or `adb install -r PW-VR-Player-v1.6.0-Quest3.apk`, then launch **PW VR Player** from **App Library → Unknown Sources**.
+   - **Meta Quest 3 / 2 / Pro:** `PW-VR-Player-v1.7.0-Quest3.apk`
+   - **Pico:** `PW-VR-Player-v1.7.0-Pico.apk`
+   - **Samsung Galaxy XR / Android XR:** `PW-VR-Player-v1.7.0-AndroidXR.apk`
+2. Sideload the matching APK with SideQuest or ADB. On Quest, for example, run `adb install -r PW-VR-Player-v1.7.0-Quest3.apk`, then launch **PW VR Player** from **App Library → Unknown Sources**. On Pico or Android XR, use the corresponding filename above and follow the signing-change warning before upgrading.
 3. By default, **Passthrough is ON** and the main control panel floats directly in front of you.
 4. Pick a media source from the top tab strip:
    - **Network** — Browse Windows/NAS **SMB** shares, discover **DLNA** MediaServers, or connect **Jellyfin** / **Emby** for remote casting.
    - **Local Files** — Browse folders, **USB OTG** external drives, videos, `.jpg`/`.png`, and **`.heic`/`.heif` Spatial Photos**.
    - **Stream URL** — Open a direct HTTP/HTTPS/HLS/DASH video or image URL.
-   - **WebView** — Open the resizable flat/curved in-VR browser and click any video link to play natively.
+   - **WebView** — Browse in VR, open supported video links or connect Plex. Opening WebView closes the current media.
 5. Hide or show the main UI while watching:
    - **Auto-Hide (5 seconds):** After a video begins playback, if there is no controller button press or hand pinch for **5 seconds**, the main UI hides automatically.
    - **Controllers:** Pull the **Index Trigger** in empty space outside the UI to hide it; when hidden, press **and release** the trigger to bring the UI back (waiting for full release ensures UI buttons are never accidentally clicked on open).
@@ -94,14 +98,13 @@ All controller bindings work identically on **both Left and Right VR controllers
 | **Grip / Squeeze** *(Hold & tilt up/down)* | **WebView open**, OR **UI visible while no video is playing** | **Moves the UI / WebView vertically** along an arc (`-75°` to `+75°`). |
 | **Thumbstick Up / Down** | UI visible or WebView open | Smoothly **scrolls** the hovered list or WebView page. |
 | **Thumbstick Left / Right** | Video playback *(UI open or hidden)* | **Left** rewinds **−10 seconds**; **Right** skips forward **+30 seconds**. Hold to repeat. |
-| **Thumbstick Left / Right** | **WebView open & visible** | Sends **Left / Right arrow keys** to the active webpage. |
 
 ---
 
 ## 4. Header Bar, Tabs & Footer
 
 ### Header Bar
-- **App Title & Version** *(top-left)*: Enlarged **`PW VR PLAYER v1.6.0`** branding with the current media title directly below it.
+- **App Title & Version** *(top-left)*: Enlarged **`PW VR PLAYER v1.7.0`** branding with the current media title directly below it.
 - **Hide UI** *(with icon)*: Immediately hides the main UI panel for unobstructed viewing.
 - **Close Media** *(with icon)*: Stops playback, saves the last video position, clears video/image layers and subtitles, and restores **Passthrough: ON**. Automatically **greyed out and disabled** whenever no media is loaded.
 - **Re-Center** *(with icon)*: Centers the video directly in front of your current gaze (including up/down tilt—ideal when reclining); when no media is loaded, re-centers the main UI panel.
@@ -109,6 +112,7 @@ All controller bindings work identically on **both Left and Right VR controllers
 
 ### Connected Tab Panels + WebView Button
 - **Player** • **Network** • **Local Files** • **Stream URL** • **Help** appear as connected folder-style panels, with the standalone **WebView** button on the right.
+- The Player tab groups transport, projection and stereo buttons into rows. **Network** and **Local Files** use the same list styling, with clearer hover and selection highlights. Local Files also has larger checkbox targets for multi-select.
 
 ### Footer Bar
 - **Status / Tip Area** *(bottom-left)*: Control hints and live playback/connection status.
@@ -161,6 +165,9 @@ All controller bindings work identically on **both Left and Right VR controllers
 Click **Adjustment** on the Player tab to open an **independent 3D window on the right side of your view**. Because it is separate from the main UI, you can hide the main UI (or switch tabs) while keeping Adjustments open to fine-tune the live video unobstructed.
 
 - **ON / OFF Switch** *(top bar)*: Instantly bypasses or re-enables all visual adjustment shaders on the fly so you can A/B compare without losing your slider values.
+- **Profile:** Use ◀ / ▶ to cycle, or select the name to open the list. Choose **Standard**, **Cinema**, **Vivid**, **Warm (Eye Care)**, **Cool (Crisp)**, **Shadow Boost**, or **B&W**. Try Shadow Boost if detail disappears in dark scenes.
+- **Color Space:** Start with **Auto (sRGB)**. Other options are **Rec.709 (2.4)**, **DCI-P3 → sRGB**, **sRGB → DCI-P3**, and **Rec.2020 / HDR**. The last applies a conversion for SDR viewing, not native HDR output.
+- **Contrast** (`50%–200%`) and **Gamma** (`0.50–2.00`) work alongside the profile. Start at `100%` and `1.00`; use the reset icon on either row to undo just that change. These settings are saved between sessions.
 - **Brightness** (`-50%` to `+50%`)
 - **Hue** (`-180°` to `+180°`)
 - **Saturation** (`0%` to `200%`)
@@ -234,7 +241,7 @@ Play direct network streams (`http://`, `https://`, `.mp4`, `.mkv`, HLS `.m3u8`,
 ![Help Tab](screenshots/08_help.png)
 
 Access built-in documentation right inside VR:
-- **User Guide** — Opens this guide in WebView in your active UI language.
+- **User Guide** — Opens the standalone guide in WebView (Chinese for 中文, English otherwise).
 - **Button Map** — Quick reference for VR controllers and hand-tracking gestures.
 - **Key Map** — Reference for Windows keyboard shortcuts.
 - **Change Log** — Displays the full version history (`Changelog.txt`).
@@ -246,9 +253,19 @@ Access built-in documentation right inside VR:
 
 ![WebView](screenshots/05_webview.png)
 
-Browse websites, Jellyfin/Emby/Plex web UIs, and direct video indexes inside VR with **Flat / Curve** toggle, resizable borders, 5-URL history, dual-target soft keyboard (**Address Bar** / **Web Page**), and automatic interception of direct video links (`.mp4`, `.mkv`, `.mov`, `.m3u8`, `/stream`, etc.) into native VR playback.
+Select **WebView** beside the tabs. Opening the browser **closes the current media** and hides the main panel in VR. Use the red **X** to close the browser.
 
-**Note to Stash users:** Click "File Details" and then click the Stream Link to launch native VR playback.
+- **Browse:** Switch between **Flat** and **Curve**, use Back, Forward or Reload, or pick one of the last five addresses. On the soft keyboard, choose **Address Bar** for a URL or **Web Page** to type into a field you selected on the page.
+- **Size & Position:** Select the resize icon. Use the **Size** arrows to adjust width and height independently, or drag a border or corner with the VR pointer. **↺** restores `1.92 × 1.14 m`. The **Position** arrows move the window left/right or up/down. Use **Closer / Farther** for distance (`0.85–4.00 m`); **⌖** recenters it and resets the distance to `1.65 m`. Size and distance are saved.
+- **Video links:** Recognized direct links such as `.mp4`, `.mkv`, `.m3u8` and `/stream` can open in the native player. An embedded website player is not necessarily a direct link. In **Stash**, open **File Details → Stream Link**.
+
+### Plex Web and native playback
+
+1. Select **Apps → Open plex.tv**, or enter your server’s `/web` address, for example `http://192.168.1.10:32400/web`. Sign in to Plex Web if prompted. You can browse and play in Plex Web without linking PW VR Player.
+2. For native playback, choose **Apps → Connect Plex**. On a phone or PC, visit [plex.tv/link](https://plex.tv/link) and enter the displayed PIN. This is separate from browser sign-in and the Kiosk PIN. If it expires, choose **Connect Plex** again.
+3. Once connected, **Native playback** is enabled. Select **Play** or **Resume** on a movie or individual episode. When the decoder is ready, WebView closes and the Player tab opens. PW VR Player uses the Plex resume point and reports progress back to the server.
+
+Native playback needs a reachable server listed for the linked account and a directly playable, single-file version. Use Plex Web for multi-part titles, trailers, playlists or items requiring transcoding. If a title fails to open, turn off **Native playback** and try again in Plex Web. **Disconnect** ends the player link; link again after restarting PW VR Player.
 
 ---
 

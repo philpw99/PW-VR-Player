@@ -16,8 +16,36 @@ var _rows_box: VBoxContainer
 var _row_sliders: Array[HSlider] = []
 var _row_buttons: Array[Button] = []
 
+var _profile_btn: Button
+var _color_space_btn: Button
+var _picker_overlay: Control = null
+var _picker_title_lbl: Label = null
+var _picker_list: VBoxContainer = null
+var _picker_kind: String = "" # "profile" or "color_space"
+
+const PROFILE_KEYS: Array[String] = [
+	"adj_prof_standard",
+	"adj_prof_cinema",
+	"adj_prof_vivid",
+	"adj_prof_warm",
+	"adj_prof_cool",
+	"adj_prof_shadow",
+	"adj_prof_bw",
+]
+const COLOR_SPACE_KEYS: Array[String] = [
+	"adj_cs_auto",
+	"adj_cs_rec709",
+	"adj_cs_p3_srgb",
+	"adj_cs_srgb_p3",
+	"adj_cs_rec2020",
+]
+
 var _brightness_slider: HSlider
 var _brightness_val: Label
+var _contrast_slider: HSlider
+var _contrast_val: Label
+var _gamma_slider: HSlider
+var _gamma_val: Label
 var _hue_slider: HSlider
 var _hue_val: Label
 var _sat_slider: HSlider
@@ -57,7 +85,9 @@ func set_language(lang: String) -> void:
 		var node: Object = b["node"]
 		if is_instance_valid(node):
 			node.set(str(b["prop"]), _tr(str(b["key"])))
-	_refresh_enable_switch_ui()
+	_sync_controls()
+	if _picker_overlay and _picker_overlay.visible and not _picker_kind.is_empty():
+		_open_picker(_picker_kind)
 
 func attach_controller(pc: PlayerController) -> void:
 	controller = pc
@@ -149,13 +179,13 @@ func _build_ui() -> void:
 	bg_style.border_color = Color(0.32, 0.72, 1.0, 0.80)
 	bg_style.content_margin_left = 20
 	bg_style.content_margin_right = 20
-	bg_style.content_margin_top = 16
-	bg_style.content_margin_bottom = 18
+	bg_style.content_margin_top = 14
+	bg_style.content_margin_bottom = 14
 	bg.add_theme_stylebox_override("panel", bg_style)
 	add_child(bg)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 14)
+	vbox.add_theme_constant_override("separation", 9)
 	bg.add_child(vbox)
 
 	# --- HEADER ---
@@ -267,10 +297,37 @@ func _build_ui() -> void:
 	sep.custom_minimum_size = Vector2(0, 2)
 	vbox.add_child(sep)
 
-	# --- 5 ADJUSTMENT ROWS ---
+	# --- COLOR PROFILE, COLOR SPACE & 7 ADJUSTMENT ROWS ---
 	_rows_box = VBoxContainer.new()
-	_rows_box.add_theme_constant_override("separation", 14)
+	_rows_box.add_theme_constant_override("separation", 9)
 	vbox.add_child(_rows_box)
+
+	_profile_btn = _add_cycle_row(
+		_rows_box,
+		"adj_color_profile",
+		func(): _step_profile(-1),
+		func(): _open_picker("profile"),
+		func(): _step_profile(1),
+		func():
+			if controller:
+				controller.set_video_color_profile(0)
+	)
+
+	_color_space_btn = _add_cycle_row(
+		_rows_box,
+		"adj_color_space",
+		func(): _step_color_space(-1),
+		func(): _open_picker("color_space"),
+		func(): _step_color_space(1),
+		func():
+			if controller:
+				controller.set_video_color_space(0)
+	)
+
+	var prof_sep := ColorRect.new()
+	prof_sep.color = Color(0.28, 0.56, 0.82, 0.22)
+	prof_sep.custom_minimum_size = Vector2(0, 1)
+	_rows_box.add_child(prof_sep)
 
 	var br_pair := _add_slider_row(_rows_box, "adj_brightness", -0.5, 0.5, 0.02, 0.0, func(v: float):
 		if _brightness_val:
@@ -280,6 +337,24 @@ func _build_ui() -> void:
 	)
 	_brightness_slider = br_pair[0]
 	_brightness_val = br_pair[1]
+
+	var ct_pair := _add_slider_row(_rows_box, "adj_contrast", 0.5, 2.0, 0.05, 1.0, func(v: float):
+		if _contrast_val:
+			_contrast_val.text = "%d%%" % int(round(v * 100.0))
+		if controller:
+			controller.set_video_contrast(v)
+	)
+	_contrast_slider = ct_pair[0]
+	_contrast_val = ct_pair[1]
+
+	var gm_pair := _add_slider_row(_rows_box, "adj_gamma", 0.5, 2.0, 0.05, 1.0, func(v: float):
+		if _gamma_val:
+			_gamma_val.text = "%.2f" % v
+		if controller:
+			controller.set_video_gamma(v)
+	)
+	_gamma_slider = gm_pair[0]
+	_gamma_val = gm_pair[1]
 
 	var hue_pair := _add_slider_row(_rows_box, "adj_hue", -180.0, 180.0, 2.0, 0.0, func(v: float):
 		if _hue_val:
@@ -333,7 +408,199 @@ func _build_ui() -> void:
 	_audio_delay_slider = ad_pair[0]
 	_audio_delay_val = ad_pair[1]
 
+	_build_picker_overlay()
 	_sync_controls()
+
+func _add_cycle_row(parent: VBoxContainer, label_key: String, on_prev: Callable, on_pick: Callable, on_next: Callable, on_reset: Callable) -> Button:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	parent.add_child(row)
+
+	var lbl := Label.new()
+	_bind_tr(lbl, label_key)
+	lbl.custom_minimum_size = Vector2(124, 0)
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lbl.add_theme_font_size_override("font_size", 18)
+	row.add_child(lbl)
+
+	var prev_btn := Button.new()
+	prev_btn.text = "◀"
+	prev_btn.focus_mode = Control.FOCUS_NONE
+	prev_btn.custom_minimum_size = Vector2(40, 38)
+	prev_btn.add_theme_font_size_override("font_size", 16)
+	prev_btn.pressed.connect(on_prev)
+	row.add_child(prev_btn)
+
+	var pick_btn := Button.new()
+	pick_btn.focus_mode = Control.FOCUS_NONE
+	pick_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pick_btn.custom_minimum_size = Vector2(160, 38)
+	pick_btn.clip_text = true
+	pick_btn.add_theme_font_size_override("font_size", 18)
+	pick_btn.pressed.connect(on_pick)
+	row.add_child(pick_btn)
+
+	var next_btn := Button.new()
+	next_btn.text = "▶"
+	next_btn.focus_mode = Control.FOCUS_NONE
+	next_btn.custom_minimum_size = Vector2(40, 38)
+	next_btn.add_theme_font_size_override("font_size", 16)
+	next_btn.pressed.connect(on_next)
+	row.add_child(next_btn)
+
+	var reset_btn := Button.new()
+	reset_btn.icon = _reset_icon
+	reset_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	reset_btn.focus_mode = Control.FOCUS_NONE
+	reset_btn.custom_minimum_size = Vector2(40, 38)
+	reset_btn.pressed.connect(on_reset)
+	row.add_child(reset_btn)
+
+	_row_buttons.append(prev_btn)
+	_row_buttons.append(pick_btn)
+	_row_buttons.append(next_btn)
+	_row_buttons.append(reset_btn)
+	return pick_btn
+
+func _step_profile(delta: int) -> void:
+	if controller == null:
+		return
+	var count := PROFILE_KEYS.size()
+	var next_idx := (controller.video_color_profile + delta + count) % count
+	controller.set_video_color_profile(next_idx)
+
+func _step_color_space(delta: int) -> void:
+	if controller == null:
+		return
+	var count := COLOR_SPACE_KEYS.size()
+	var next_idx := (controller.video_color_space + delta + count) % count
+	controller.set_video_color_space(next_idx)
+
+func _build_picker_overlay() -> void:
+	_picker_overlay = Control.new()
+	_picker_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_picker_overlay.visible = false
+	_picker_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(_picker_overlay)
+
+	var dim := ColorRect.new()
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.color = Color(0.02, 0.03, 0.06, 0.74)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+			_close_picker()
+	)
+	_picker_overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_picker_overlay.add_child(center)
+
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(420, 0)
+	card.mouse_filter = Control.MOUSE_FILTER_STOP
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.075, 0.11, 0.17, 0.99)
+	st.corner_radius_top_left = 16
+	st.corner_radius_top_right = 16
+	st.corner_radius_bottom_left = 16
+	st.corner_radius_bottom_right = 16
+	st.border_width_top = 2
+	st.border_width_bottom = 2
+	st.border_width_left = 2
+	st.border_width_right = 2
+	st.border_color = Color(0.38, 0.80, 1.0, 0.92)
+	st.content_margin_left = 18
+	st.content_margin_right = 18
+	st.content_margin_top = 14
+	st.content_margin_bottom = 16
+	card.add_theme_stylebox_override("panel", st)
+	center.add_child(card)
+
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	card.add_child(box)
+
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 8)
+	box.add_child(hdr)
+
+	_picker_title_lbl = Label.new()
+	_picker_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_picker_title_lbl.add_theme_font_size_override("font_size", 20)
+	_picker_title_lbl.add_theme_color_override("font_color", Color(0.45, 0.86, 1.0))
+	hdr.add_child(_picker_title_lbl)
+
+	var x_btn := Button.new()
+	x_btn.text = "✕"
+	x_btn.focus_mode = Control.FOCUS_NONE
+	x_btn.custom_minimum_size = Vector2(38, 36)
+	x_btn.pressed.connect(_close_picker)
+	hdr.add_child(x_btn)
+
+	_picker_list = VBoxContainer.new()
+	_picker_list.add_theme_constant_override("separation", 8)
+	box.add_child(_picker_list)
+
+func _close_picker() -> void:
+	_picker_kind = ""
+	if _picker_overlay:
+		_picker_overlay.visible = false
+
+func _open_picker(kind: String) -> void:
+	if _picker_overlay == null or _picker_list == null:
+		return
+	if controller != null and not controller.video_adjustments_enabled:
+		return
+	_picker_kind = kind
+	for child in _picker_list.get_children():
+		child.queue_free()
+	var is_profile := (kind == "profile")
+	if _picker_title_lbl:
+		_picker_title_lbl.text = _tr("adj_color_profile") if is_profile else _tr("adj_color_space")
+	var keys := PROFILE_KEYS if is_profile else COLOR_SPACE_KEYS
+	var active_idx := (controller.video_color_profile if is_profile else controller.video_color_space) if controller else 0
+
+	var sel_style := StyleBoxFlat.new()
+	sel_style.bg_color = Color(0.14, 0.36, 0.56, 1.0)
+	sel_style.corner_radius_top_left = 9
+	sel_style.corner_radius_top_right = 9
+	sel_style.corner_radius_bottom_left = 9
+	sel_style.corner_radius_bottom_right = 9
+	sel_style.border_width_top = 2
+	sel_style.border_width_bottom = 2
+	sel_style.border_width_left = 2
+	sel_style.border_width_right = 2
+	sel_style.border_color = Color(0.45, 0.88, 1.0, 1.0)
+	sel_style.content_margin_left = 12
+	sel_style.content_margin_right = 12
+	sel_style.content_margin_top = 6
+	sel_style.content_margin_bottom = 6
+
+	for i in range(keys.size()):
+		var idx := i
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(0, 42)
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.add_theme_font_size_override("font_size", 18)
+		var label_txt := _tr(keys[idx])
+		b.text = ("✓  " + label_txt) if idx == active_idx else ("     " + label_txt)
+		if idx == active_idx:
+			b.add_theme_stylebox_override("normal", sel_style)
+			b.add_theme_stylebox_override("hover", sel_style)
+		b.pressed.connect(func():
+			if controller:
+				if is_profile:
+					controller.set_video_color_profile(idx)
+				else:
+					controller.set_video_color_space(idx)
+			_close_picker()
+		)
+		_picker_list.add_child(b)
+	_picker_overlay.visible = true
 
 func _format_audio_delay(ms: int) -> String:
 	return "%+dms" % ms if ms != 0 else "0ms"
@@ -357,7 +624,7 @@ func _add_slider_row(parent: VBoxContainer, label_key: String, min_v: float, max
 	slider.value = def_v
 	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	slider.custom_minimum_size = Vector2(168, 44)
+	slider.custom_minimum_size = Vector2(168, 38)
 	slider.value_changed.connect(on_changed)
 	row.add_child(slider)
 
@@ -371,7 +638,7 @@ func _add_slider_row(parent: VBoxContainer, label_key: String, min_v: float, max
 
 	var minus_btn := Button.new()
 	minus_btn.text = "-"
-	minus_btn.custom_minimum_size = Vector2(40, 40)
+	minus_btn.custom_minimum_size = Vector2(40, 38)
 	minus_btn.add_theme_font_size_override("font_size", 22)
 	minus_btn.pressed.connect(func():
 		var next_v := clampf(snappedf(slider.value - step_v, step_v), min_v, max_v)
@@ -383,7 +650,7 @@ func _add_slider_row(parent: VBoxContainer, label_key: String, min_v: float, max
 
 	var plus_btn := Button.new()
 	plus_btn.text = "+"
-	plus_btn.custom_minimum_size = Vector2(40, 40)
+	plus_btn.custom_minimum_size = Vector2(40, 38)
 	plus_btn.add_theme_font_size_override("font_size", 22)
 	plus_btn.pressed.connect(func():
 		var next_v := clampf(snappedf(slider.value + step_v, step_v), min_v, max_v)
@@ -396,7 +663,7 @@ func _add_slider_row(parent: VBoxContainer, label_key: String, min_v: float, max
 	var reset_btn := Button.new()
 	reset_btn.icon = _reset_icon
 	reset_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	reset_btn.custom_minimum_size = Vector2(40, 40)
+	reset_btn.custom_minimum_size = Vector2(40, 38)
 	reset_btn.pressed.connect(func():
 		slider.value = def_v
 	)
@@ -429,6 +696,8 @@ func _refresh_enable_switch_ui() -> void:
 		_enable_btn.add_theme_color_override("font_pressed_color", Color(0.86, 1.0, 0.94) if enabled else Color(0.68, 0.74, 0.84))
 	if _rows_box:
 		_rows_box.modulate = Color.WHITE if enabled else Color(0.60, 0.65, 0.74, 0.50)
+	if not enabled:
+		_close_picker()
 	for sl in _row_sliders:
 		if is_instance_valid(sl):
 			sl.editable = enabled
@@ -438,7 +707,15 @@ func _refresh_enable_switch_ui() -> void:
 
 func _sync_controls() -> void:
 	_refresh_enable_switch_ui()
+	var prof := clampi(controller.video_color_profile if controller else 0, 0, PROFILE_KEYS.size() - 1)
+	var cs := clampi(controller.video_color_space if controller else 0, 0, COLOR_SPACE_KEYS.size() - 1)
+	if _profile_btn:
+		_profile_btn.text = _tr(PROFILE_KEYS[prof]) + "  ▾"
+	if _color_space_btn:
+		_color_space_btn.text = _tr(COLOR_SPACE_KEYS[cs]) + "  ▾"
 	var br := controller.video_brightness if controller else 0.0
+	var ct := controller.video_contrast if controller else 1.0
+	var gm := controller.video_gamma if controller else 1.0
 	var hu := controller.video_hue if controller else 0.0
 	var sa := controller.video_saturation if controller else 1.0
 	var ho := controller.video_horiz_offset if controller else 0.0
@@ -448,6 +725,14 @@ func _sync_controls() -> void:
 		_brightness_slider.set_value_no_signal(br)
 	if _brightness_val:
 		_brightness_val.text = "%+d%%" % int(round(br * 100.0))
+	if _contrast_slider:
+		_contrast_slider.set_value_no_signal(ct)
+	if _contrast_val:
+		_contrast_val.text = "%d%%" % int(round(ct * 100.0))
+	if _gamma_slider:
+		_gamma_slider.set_value_no_signal(gm)
+	if _gamma_val:
+		_gamma_val.text = "%.2f" % gm
 	if _hue_slider:
 		_hue_slider.set_value_no_signal(hu)
 	if _hue_val:

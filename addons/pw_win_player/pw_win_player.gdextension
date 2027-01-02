@@ -8,5 +8,5 @@ windows.debug.x86_64 = "res://addons/pw_win_player/bin/pw_win_player.windows.x86
 windows.release.x86_64 = "res://addons/pw_win_player/bin/pw_win_player.windows.x86_64.dll"
 
 [dependencies]
-windows.debug.x86_64 = { "res://addons/pw_win_player/bin/libmpv-2.dll": "" }
-windows.release.x86_64 = { "res://addons/pw_win_player/bin/libmpv-2.dll": "" }
+windows.debug.x86_64 = { "res://addons/pw_win_player/bin/libmpv-2.dll": "", "res://addons/pw_win_player/bin/WebView2Loader.dll": "" }
+windows.release.x86_64 = { "res://addons/pw_win_player/bin/libmpv-2.dll": "", "res://addons/pw_win_player/bin/WebView2Loader.dll": "" }
